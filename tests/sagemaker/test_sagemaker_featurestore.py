@@ -449,20 +449,29 @@ def offline_store(clients):
         pass
     yield s3
     _drop_offline_groups()
+    # the Athena test's query results
+    for obj in s3.list_objects_v2(Bucket=BUCKET, Prefix="athena/").get("Contents", []):
+        s3.delete_object(Bucket=BUCKET, Key=obj["Key"])
 
 
 def _drop_offline_groups() -> None:
-    """Delete the groups a test made and the Glue tables registered for them.
+    """Delete the groups a test made, their S3 folders and their Glue tables.
 
     DeleteFeatureGroup leaves the Glue table, as on SageMaker, so it is dropped here.
     """
     from oblako.engines.sagemaker.executor import _glue_client
 
-    glue = _glue_client()
+    glue, s3 = _glue_client(), _s3()
     while _OFFLINE_GROUPS:
         sm, desc = _OFFLINE_GROUPS.pop()
         sm.delete_feature_group(FeatureGroupName=desc["FeatureGroupName"])
         offline = desc["OfflineStoreConfig"]
+        # the group's folder: its Parquet files under data/ and the marker beside it
+        resolved = offline["S3StorageConfig"]["ResolvedOutputS3Uri"]
+        bucket, _, prefix = resolved.removeprefix("s3://").partition("/")
+        folder = prefix.removesuffix("/data") + "/"
+        for obj in s3.list_objects_v2(Bucket=bucket, Prefix=folder).get("Contents", []):
+            s3.delete_object(Bucket=bucket, Key=obj["Key"])
         if offline.get("DisableGlueTableCreation"):
             continue
         catalog = offline["DataCatalogConfig"]
