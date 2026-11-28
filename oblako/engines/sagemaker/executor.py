@@ -18,9 +18,14 @@ from __future__ import annotations
 
 import contextlib
 import datetime
+import decimal
 import io
 import json
+import math
 import os
+import re
+import secrets
+import string
 import tarfile
 import tempfile
 import threading
@@ -101,7 +106,8 @@ class SageMakerExecutor:
         self._domains: dict[str, dict] = {}
         self._user_profiles: dict[tuple[str, str], dict] = {}
         self._feature_groups: dict[str, dict] = {}
-        self._online: dict[str, dict[str, dict]] = {}
+        # per group: record id -> (event time in ns, feature values, None once deleted)
+        self._online: dict[str, dict[str, tuple[int, dict[str, str] | None]]] = {}
         self._monitoring_schedules: dict[str, dict] = {}
         self._package_groups: dict[str, dict] = {}
         self._packages: dict[str, dict] = {}  # keyed by ModelPackageArn
@@ -1303,9 +1309,16 @@ class SageMakerExecutor:
     # Feature Store: control plane
     # -------------------------------------------------------------------------
     def create_feature_group(self, req: dict) -> str:
-        """Register a feature group (online KV + offline S3 Parquet); return ARN."""
+        """Register a feature group (online KV + offline S3 Parquet); return ARN.
+
+        An offline store resolves its S3 location to SageMaker's layout and, unless
+        ``DisableGlueTableCreation`` is set, gets a Glue Data Catalog table over it,
+        so Athena (and the SageMaker SDK's dataset builder) query it as on AWS.
+        """
+        _check_feature_definitions(req)
         name = req["FeatureGroupName"]
         arn = f"arn:aws:sagemaker:{_REGION}:{_ACCOUNT}:feature-group/{name}"
+        offline = _resolve_offline_store(name, req)
         with self._lock:
             self._feature_groups[name] = {
                 "FeatureGroupName": name,
@@ -1314,8 +1327,10 @@ class SageMakerExecutor:
                 "EventTimeFeatureName": req["EventTimeFeatureName"],
                 "FeatureDefinitions": req.get("FeatureDefinitions", []),
                 "OnlineStoreConfig": req.get("OnlineStoreConfig", {}),
-                "OfflineStoreConfig": req.get("OfflineStoreConfig", {}),
+                "OfflineStoreConfig": offline,
                 "RoleArn": req.get("RoleArn"),
+                "ThroughputConfig": req.get("ThroughputConfig")
+                or {"ThroughputMode": "OnDemand"},
                 "FeatureGroupStatus": "Created",
                 "CreationTime": _now(),
             }
@@ -1351,50 +1366,111 @@ class SageMakerExecutor:
     # Feature Store: data plane (featurestore-runtime)
     # -------------------------------------------------------------------------
     def put_record(self, name: str, record: list[dict]) -> None:
-        """Write a record to the online store and append it to the offline store."""
-        with self._lock:
-            meta = self._feature_groups.get(name)
-            if meta is None:
-                raise KeyError(name)
-            online_enabled = bool(meta["OnlineStoreConfig"].get("EnableOnlineStore"))
-            offline_uri = (meta["OfflineStoreConfig"].get("S3StorageConfig") or {}).get(
-                "S3Uri"
-            )
+        """Write a record to the online store and append it to the offline store.
+
+        As on SageMaker, the online store keeps the record with the latest event
+        time per identifier: a record whose event time is earlier than the stored
+        one (a record or a deletion) is historic and goes to the offline store
+        only, and one at the same event time replaces it.
+        """
+        meta = self._feature_group(name)
+        online_enabled = bool(meta["OnlineStoreConfig"].get("EnableOnlineStore"))
+        offline_uri = (meta["OfflineStoreConfig"].get("S3StorageConfig") or {}).get(
+            "ResolvedOutputS3Uri"
+        )
         values = {f["FeatureName"]: f["ValueAsString"] for f in record}
-        if meta["RecordIdentifierFeatureName"] not in values:
+        types = _feature_types(meta)
+        unknown = [f for f in values if f not in types]
+        if unknown:
             raise ValueError(
-                f"record is missing identifier '{meta['RecordIdentifierFeatureName']}'"
+                f"Validation Error: Provided values for Feature(s) [{', '.join(unknown)}]"
+                f" which don't exist in FeatureGroup [{name}]."
             )
+        for required in (
+            meta["RecordIdentifierFeatureName"],
+            meta["EventTimeFeatureName"],
+        ):
+            if required not in values:
+                raise ValueError(
+                    "Validation Error: Provided Record doesn't contain a required "
+                    f"FeatureValue. Provide a FeatureValue with the name [{required}]."
+                )
+        for feature, value in values.items():
+            _cast_feature(feature, value, types[feature])
+        event_name = meta["EventTimeFeatureName"]
+        event_ns = _event_time_ns(values[event_name], types[event_name])
         rid = values[meta["RecordIdentifierFeatureName"]]
         if online_enabled:
             with self._lock:
-                self._online.setdefault(name, {})[rid] = values
+                store = self._online.setdefault(name, {})
+                held = store.get(rid)
+                if held is None or event_ns >= held[0]:
+                    store[rid] = (event_ns, values)
         if offline_uri:
-            _offline_append(name, meta, values, offline_uri)
+            _offline_append(meta, values, event_ns, offline_uri, deleted=False)
+            with self._lock:  # SageMaker reports the status once data has arrived
+                meta["OfflineStoreStatus"] = {"Status": "Active"}
 
     def get_record(
         self, name: str, record_id: str, feature_names: list[str] | None
     ) -> list[dict]:
-        """Read one record from the online store; [] if the record is absent."""
+        """Read one record from the online store; [] if absent or deleted.
+
+        Features come back in the group's definition order, as on SageMaker.
+        """
+        meta = self._feature_group(name)
         with self._lock:
-            if name not in self._feature_groups:
-                raise KeyError(name)
-            values = self._online.get(name, {}).get(record_id)
-        if not values:
+            held = self._online.get(name, {}).get(record_id)
+        if not held or held[1] is None:
             return []
+        values = held[1]
         keep = feature_names or list(values)
         return [
-            {"FeatureName": k, "ValueAsString": str(v)}
-            for k, v in values.items()
-            if k in keep
+            {"FeatureName": feature, "ValueAsString": values[feature]}
+            for feature in _feature_types(meta)
+            if feature in values and feature in keep
         ]
 
-    def delete_record(self, name: str, record_id: str) -> None:
-        """Remove a record from the online store."""
+    def delete_record(self, name: str, record_id: str, event_time: str) -> None:
+        """Delete a record from the online store and mark it deleted offline.
+
+        As on SageMaker, the deletion takes effect online only at or after the
+        stored record's event time, and it then hides later writes with an earlier
+        event time. The offline store gets a new row for the identifier at the
+        deletion's event time with ``is_deleted`` true, so queries that filter
+        ``NOT is_deleted`` leave the record out.
+        """
+        meta = self._feature_group(name)
+        offline_uri = (meta["OfflineStoreConfig"].get("S3StorageConfig") or {}).get(
+            "ResolvedOutputS3Uri"
+        )
+        event_name = meta["EventTimeFeatureName"]
+        event_ns = _event_time_ns(event_time, _feature_types(meta)[event_name])
         with self._lock:
-            if name not in self._feature_groups:
-                raise KeyError(name)
-            self._online.get(name, {}).pop(record_id, None)
+            store = self._online.setdefault(name, {})
+            held = store.get(record_id)
+            if held is None or event_ns >= held[0]:
+                store[record_id] = (event_ns, None)
+        if offline_uri:
+            values = {
+                meta["RecordIdentifierFeatureName"]: record_id,
+                event_name: event_time,
+            }
+            _offline_append(meta, values, event_ns, offline_uri, deleted=True)
+            with self._lock:  # SageMaker reports the status once data has arrived
+                meta["OfflineStoreStatus"] = {"Status": "Active"}
+
+    def _feature_group(self, name: str) -> dict:
+        """Return a feature group, refused as the runtime refuses an unknown one."""
+        with self._lock:
+            meta = self._feature_groups.get(name)
+        if meta is None:
+            arn = f"arn:aws:sagemaker:{_REGION}:{_ACCOUNT}:feature-group/{name}"
+            raise KeyError(
+                "Resource Not Found: Amazon SageMaker can't find a FeatureGroup "
+                f"with name [{arn}]."
+            )
+        return meta
 
     def batch_get_record(self, identifiers: list[dict]) -> dict:
         """Serve BatchGetRecord across feature groups and identifiers."""
@@ -1751,45 +1827,213 @@ class SageMakerExecutor:
                 self._packages.pop(pkg["ModelPackageArn"], None)
 
 
-def _offline_append(name: str, meta: dict, values: dict, offline_uri: str) -> None:
+def _resolve_offline_store(name: str, req: dict) -> dict:
+    """Return a group's OfflineStoreConfig as SageMaker reports it, creating its table.
+
+    ``ResolvedOutputS3Uri`` is SageMaker's layout under the given ``S3Uri``:
+    ``<S3Uri>/<account>/sagemaker/<region>/offline-store/<group>-<created>/data``.
+    The Glue table is created (in ``sagemaker_featurestore``, named after the group
+    and its creation time, unless ``DataCatalogConfig`` names one) when
+    ``DisableGlueTableCreation`` is false, the default; with it true, a given
+    ``DataCatalogConfig`` is only associated with the group.
+    """
+    config = dict(req.get("OfflineStoreConfig") or {})
+    if not config:
+        return {}
+    if config.get("TableFormat", "Glue") == "Iceberg":
+        raise ValueError("oblako's offline store supports the Glue table format only")
+    storage = dict(config.get("S3StorageConfig") or {})
+    if not storage.get("S3Uri"):
+        raise ValueError("OfflineStoreConfig.S3StorageConfig.S3Uri is required")
+    now = datetime.datetime.now(datetime.timezone.utc)
+    created = int(now.timestamp())
+    store = (
+        f"{storage['S3Uri'].rstrip('/')}/{_ACCOUNT}/sagemaker/{_REGION}"
+        f"/offline-store/{name}-{created}"
+    )
+    storage["ResolvedOutputS3Uri"] = f"{store}/data"
+    config["S3StorageConfig"] = storage
+    # the empty object SageMaker writes beside data/, named for the group and the
+    # moment it was created
+    bucket, prefix = _split_uri(store)
+    stamp = f"{now:%Y-%m-%dT%H:%M:%S}.{now.microsecond // 1000:03d}Z"
+    _s3_client().put_object(Bucket=bucket, Key=f"{prefix}/{name}{stamp}.txt", Body=b"")
+    disabled = bool(config.get("DisableGlueTableCreation", False))
+    config["DisableGlueTableCreation"] = disabled
+    catalog = config.get("DataCatalogConfig")
+    if disabled:
+        return config
+    if not catalog:
+        catalog = {
+            "TableName": f"{name.replace('-', '_').lower()}_{created}",
+            "Catalog": "AwsDataCatalog",
+            "Database": "sagemaker_featurestore",
+        }
+        config["DataCatalogConfig"] = catalog
+    _create_offline_table(req, catalog, storage["ResolvedOutputS3Uri"])
+    return config
+
+
+def _glue_client():
+    """boto3 Glue client for oblako's Glue Data Catalog, started if need be."""
+    import boto3
+
+    from oblako import ports
+    from oblako.engines import host
+
+    endpoint = os.environ.get("AWS_ENDPOINT_URL_GLUE")
+    if not endpoint:
+        host.start("glue")
+        endpoint = f"http://localhost:{ports.GLUE_CATALOG}"
+    kwargs = {"endpoint_url": endpoint, "region_name": _REGION}
+    if not os.environ.get("AWS_ACCESS_KEY_ID"):
+        kwargs["aws_access_key_id"] = "oblako"
+        kwargs["aws_secret_access_key"] = "oblako"
+    return boto3.client("glue", **kwargs)
+
+
+# Hive types of the offline store's columns: one per FeatureType, then the columns
+# SageMaker adds to every offline record
+_HIVE_TYPES = {"String": "string", "Integral": "bigint", "Fractional": "double"}
+_OFFLINE_COLUMNS = (
+    ("write_time", "timestamp"),
+    ("api_invocation_time", "timestamp"),
+    ("is_deleted", "boolean"),
+)
+
+
+def _create_offline_table(req: dict, catalog: dict, location: str) -> None:
+    """Create the Glue table (and its database) over an offline store's Parquet."""
+    glue = _glue_client()
+    try:
+        glue.create_database(DatabaseInput={"Name": catalog["Database"]})
+    except glue.exceptions.AlreadyExistsException:
+        pass
+    columns = [
+        {"Name": d["FeatureName"], "Type": _HIVE_TYPES[d.get("FeatureType", "String")]}
+        for d in req["FeatureDefinitions"]
+    ] + [{"Name": n, "Type": t} for n, t in _OFFLINE_COLUMNS]
+    glue.create_table(
+        DatabaseName=catalog["Database"],
+        TableInput={
+            "Name": catalog["TableName"],
+            "TableType": "EXTERNAL_TABLE",
+            "StorageDescriptor": {
+                "Columns": columns,
+                "Location": f"{location}/",
+                "InputFormat": (
+                    "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat"
+                ),
+                "OutputFormat": (
+                    "org.apache.hadoop.hive.ql.io.parquet.MapredParquetOutputFormat"
+                ),
+                "SerdeInfo": {
+                    "SerializationLibrary": (
+                        "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe"
+                    )
+                },
+            },
+        },
+    )
+
+
+def _offline_append(
+    meta: dict, values: dict, event_ns: int, resolved_uri: str, *, deleted: bool
+) -> None:
     """Append one record to a feature group's offline store as S3 Parquet.
 
-    Writes one Parquet object per record under ``<S3Uri>/<group>/data/``, the
-    physical layout of a real offline store, so the data is immediately
-    queryable (DuckDB/Spectrum/awswrangler) with columns typed per the group's
-    FeatureDefinitions.
+    The object goes where SageMaker puts it: under the group's resolved location,
+    in the hourly partition of the record's event time, named for that event time
+    and 16 random characters. Every feature of the group is a column, typed per its
+    FeatureDefinition (absent ones null), followed by ``write_time``,
+    ``api_invocation_time`` (to the second, as SageMaker records it) and
+    ``is_deleted``, uncompressed with UTC timestamps as SageMaker writes them.
+    oblako writes at once, so both times are the moment of the call; SageMaker
+    buffers up to 15 minutes.
     """
     import pyarrow as pa
     import pyarrow.parquet as pq
 
-    types = {
-        d["FeatureName"]: d.get("FeatureType", "String")
-        for d in meta.get("FeatureDefinitions", [])
-    }
+    now = datetime.datetime.now(datetime.timezone.utc)
     columns = {
-        k: pa.array(
-            [_cast_feature(v, types.get(k, "String"))],
-            _arrow_type(types.get(k, "String")),
+        d["FeatureName"]: pa.array(
+            [
+                _cast_feature(
+                    d["FeatureName"],
+                    values[d["FeatureName"]],
+                    d.get("FeatureType", "String"),
+                )
+                if d["FeatureName"] in values
+                else None
+            ],
+            _arrow_type(d.get("FeatureType", "String")),
         )
-        for k, v in values.items()
+        for d in meta["FeatureDefinitions"]
     }
+    utc_ms = pa.timestamp("ms", tz="UTC")
+    columns["write_time"] = pa.array([now], utc_ms)
+    columns["api_invocation_time"] = pa.array([now.replace(microsecond=0)], utc_ms)
+    columns["is_deleted"] = pa.array([deleted], pa.bool_())
     buf = io.BytesIO()
-    pq.write_table(pa.table(columns), buf)
-    bucket, prefix = _split_uri(offline_uri.rstrip("/"))
-    key = f"{prefix}/{name}/data/{uuid.uuid4().hex}.parquet".lstrip("/")
+    pq.write_table(pa.table(columns), buf, compression="none")
+    year, month, day, hour, minute, second = _utc_fields(event_ns)
+    partition = f"year={year:04d}/month={month:02d}/day={day:02d}/hour={hour:02d}"
+    stamp = f"{year:04d}{month:02d}{day:02d}T{hour:02d}{minute:02d}{second:02d}Z"
+    suffix = "".join(secrets.choice(_ALPHANUMERIC) for _ in range(16))
+    bucket, prefix = _split_uri(resolved_uri.rstrip("/"))
+    key = f"{prefix}/{partition}/{stamp}_{suffix}.parquet".lstrip("/")
     _s3_client().put_object(Bucket=bucket, Key=key, Body=buf.getvalue())
 
 
-def _cast_feature(value: str, feature_type: str):
-    """Cast a ValueAsString to its FeatureDefinition type (fallback to string)."""
-    try:
-        if feature_type == "Integral":
+_ALPHANUMERIC = string.ascii_letters + string.digits
+
+
+def _utc_fields(event_ns: int) -> tuple[int, int, int, int, int, int]:
+    """Return the UTC year, month, day, hour, minute and second of an event time."""
+    seconds = event_ns // 10**9
+    shift = 400 if seconds < _YEAR_ONE_SECONDS else 0
+    moment = datetime.datetime.fromtimestamp(
+        seconds + (_CYCLE_SECONDS if shift else 0), datetime.timezone.utc
+    )
+    return (
+        moment.year - shift,
+        moment.month,
+        moment.day,
+        moment.hour,
+        moment.minute,
+        moment.second,
+    )
+
+
+def _cast_feature(name: str, value: str, feature_type: str) -> str | int | float:
+    """Cast a ValueAsString to its FeatureDefinition type; refuse one it is not.
+
+    As SageMaker parses them: an Integral is a 64-bit signed integer (an optional
+    sign and digits), a Fractional a finite double in decimal or scientific form.
+    """
+    if feature_type == "Integral":
+        if _INTEGRAL.fullmatch(value) and -(2**63) <= int(value) < 2**63:
             return int(value)
-        if feature_type == "Fractional":
+        raise ValueError(
+            "Validation Error: Attempted to parse the feature value for the feature "
+            f"named [{name}] into a FeatureValue of type Integral. The provided value "
+            "must be within the range of a 64 bit signed integer."
+        )
+    if feature_type == "Fractional":
+        if _FRACTIONAL.fullmatch(value) and math.isfinite(float(value)):
             return float(value)
-    except (TypeError, ValueError):
-        return str(value)
-    return str(value)
+        raise ValueError(
+            "Validation Error: Attempted to parse the feature value for the feature "
+            f"named [{name}] into a FeatureValue of type Fractional. The provided value "
+            "must be within the range of a double precision floating point number "
+            "defined by the IEEE 754 standard. The input format can be in either "
+            "decimal form or scientific notation."
+        )
+    return value
+
+
+_INTEGRAL = re.compile(r"[+-]?\d+")
+_FRACTIONAL = re.compile(r"[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?")
 
 
 def _arrow_type(feature_type: str):
@@ -1801,6 +2045,155 @@ def _arrow_type(feature_type: str):
     if feature_type == "Fractional":
         return pa.float64()
     return pa.string()
+
+
+# Feature Store limits and the wording SageMaker refuses them with, checked against
+# SageMaker on 2026-11-28
+_FEATURE_NAME_PATTERN = "[a-zA-Z0-9]([-_]*[a-zA-Z0-9]){0,63}"
+_FEATURE_NAME = re.compile(_FEATURE_NAME_PATTERN)
+_RESERVED_FEATURE_NAMES = ("is_deleted", "write_time", "api_invocation_time")
+_MAX_FEATURE_DEFINITIONS = 2500
+# ISO-8601: a date, T (or t), a time with seconds and up to nine fraction digits,
+# then Z (or z) or an offset as +HH:MM
+_EVENT_TIME = re.compile(
+    r"(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?"
+    r"(?:[Zz]|([+-])(\d{2}):(\d{2}))"
+)
+_STRING_EVENT_TIME_ERROR = (
+    "Validation Error: Unable to parse the value provided for the EventTime "
+    "timestamp. String EventTime FeatureValues must be an ISO-8601 string in the "
+    "format(s) [yyyy-MM-dd'T'HH:mm:ssZ, yyyy-MM-dd'T'HH:mm:ss.SSSZ]."
+)
+_FRACTIONAL_EVENT_TIME_ERROR = (
+    "Validation Error: Unable to parse the value provided for the EventTime "
+    "timestamp. Fractional EventTime FeatureValues must be a Unix timestamp in "
+    "seconds."
+)
+# 400 Gregorian years, the shift that lets datetime place year 0000
+_CYCLE_SECONDS = 146097 * 86400
+
+
+def _feature_types(meta: dict) -> dict[str, str]:
+    """Map each feature of a group to its FeatureType."""
+    return {
+        d["FeatureName"]: d.get("FeatureType", "String")
+        for d in meta.get("FeatureDefinitions", [])
+    }
+
+
+def _check_feature_definitions(req: dict) -> None:
+    """Refuse feature definitions that CreateFeatureGroup refuses, as it words it."""
+    defs = req.get("FeatureDefinitions") or []
+    if not defs:
+        raise ValueError("FeatureDefinitions is required")
+    if len(defs) > _MAX_FEATURE_DEFINITIONS:
+        listed = ", ".join(
+            f"FeatureDefinition(featureName={d.get('FeatureName')}, "
+            f"featureType={d.get('FeatureType')}, collectionType=null, "
+            "collectionConfig=null)"
+            for d in defs
+        )
+        raise ValueError(
+            f"1 validation error detected: Value '[{listed}]' at 'featureDefinitions' "
+            "failed to satisfy constraint: Member must have length less than or equal "
+            f"to {_MAX_FEATURE_DEFINITIONS}"
+        )
+    for index, d in enumerate(defs, start=1):
+        name = d.get("FeatureName", "")
+        where = f"Value '{name}' at 'featureDefinitions.{index}.member.featureName'"
+        errors = []
+        if not _FEATURE_NAME.fullmatch(name):
+            errors.append(
+                f"{where} failed to satisfy constraint: Member must satisfy regular "
+                f"expression pattern: {_FEATURE_NAME_PATTERN}"
+            )
+        if len(name) > 64:
+            errors.append(
+                f"{where} failed to satisfy constraint: Member must have length less "
+                "than or equal to 64"
+            )
+        if errors:
+            count = (
+                "1 validation error"
+                if len(errors) == 1
+                else f"{len(errors)} validation errors"
+            )
+            raise ValueError(f"{count} detected: {'; '.join(errors)}")
+    for d in defs:
+        if d["FeatureName"] in _RESERVED_FEATURE_NAMES:
+            raise ValueError(
+                f"Validation Error: FeatureName: [{d['FeatureName']}] is a reserved name "
+                "of SageMaker FeatureStore. Please select another FeatureName and retry "
+                "the request. Full list of SageMaker FeatureStore reserved names: "
+                f"[{', '.join(_RESERVED_FEATURE_NAMES)}]"
+            )
+    names = [d["FeatureName"] for d in defs]
+    if len(set(names)) != len(names):
+        raise ValueError(
+            "Validation Error: FeatureDefinitions cannot have duplicate feature names."
+        )
+    types = _feature_types(req)
+    for field in ("RecordIdentifierFeatureName", "EventTimeFeatureName"):
+        if req[field] not in types:
+            raise ValueError(
+                f"Validation Error: {field} is not found in names of FeatureDefinitions."
+            )
+    event_name = req["EventTimeFeatureName"]
+    if types[event_name] not in ("String", "Fractional"):
+        raise ValueError(
+            f"Validation Error: invalid event time {event_name} feature type provided "
+            f"{types[event_name]}. Event time type should be either Fractional(Unix "
+            "timestamp in seconds) or String (ISO-8601 format) type"
+        )
+
+
+def _event_time_ns(value: str, feature_type: str) -> int:
+    """Return an event time as nanoseconds since the Unix epoch.
+
+    A String event time is ISO-8601 (with Z or an offset; 24:00:00 is the next
+    day's midnight and a leap second 23:59:60 reads as 23:59:59) and a Fractional
+    one is Unix seconds, both within years 0000 to 9999.
+    """
+    if feature_type == "Fractional":
+        if not (_FRACTIONAL.fullmatch(value) and math.isfinite(float(value))):
+            raise ValueError(_FRACTIONAL_EVENT_TIME_ERROR)
+        ns = int(decimal.Decimal(value) * 10**9)
+        if not _MIN_EVENT_NS <= ns <= _MAX_EVENT_NS:
+            raise ValueError(_FRACTIONAL_EVENT_TIME_ERROR)
+        return ns
+    match = _EVENT_TIME.fullmatch(value)
+    if not match:
+        raise ValueError(_STRING_EVENT_TIME_ERROR)
+    year, month, day, hour, minute, second = (int(g) for g in match.groups()[:6])
+    fraction = match.group(7) or ""
+    next_day = hour == 24 and minute == second == 0 and not fraction.strip("0")
+    if next_day:
+        hour = 0
+    elif hour == 23 and minute == 59 and second == 60:
+        second = 59
+    shift = _CYCLE_SECONDS if year == 0 else 0
+    try:
+        moment = datetime.datetime(
+            year + 400 if year == 0 else year,
+            month,
+            day,
+            hour,
+            minute,
+            second,
+            tzinfo=datetime.timezone.utc,
+        )
+    except ValueError:
+        raise ValueError(_STRING_EVENT_TIME_ERROR) from None
+    seconds = int(moment.timestamp()) - shift + (86400 if next_day else 0)
+    if match.group(8):
+        offset = int(match.group(9)) * 3600 + int(match.group(10)) * 60
+        seconds -= offset if match.group(8) == "+" else -offset
+    return seconds * 10**9 + int(fraction.ljust(9, "0"))
+
+
+_MIN_EVENT_NS = _event_time_ns("0000-01-01T00:00:00Z", "String")
+_MAX_EVENT_NS = _event_time_ns("9999-12-31T23:59:59.999999999Z", "String")
+_YEAR_ONE_SECONDS = _event_time_ns("0001-01-01T00:00:00Z", "String") // 10**9
 
 
 def _public(record: dict) -> dict:

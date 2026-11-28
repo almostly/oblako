@@ -711,8 +711,22 @@ The implemented surface:
   loaded on demand by the `X-Amzn-SageMaker-Target-Model` header).
 - **Studio.** `CreateDomain` / `CreateUserProfile` and their lifecycle ops.
 - **Feature Store.** `CreateFeatureGroup` + `PutRecord` / `GetRecord` /
-  `BatchGetRecord`; the online store is in-memory, the offline store appends
-  Parquet to S3.
+  `BatchGetRecord` / `DeleteRecord`; the online store is in-memory, the offline
+  store appends Parquet to S3. As on SageMaker, the online store keeps the record
+  with the latest event time per identifier: an older one goes to the offline store
+  only, one at the same event time replaces it, and a `DeleteRecord` takes effect
+  at or after the stored event time and hides later writes with earlier event
+  times. Feature names, reserved names, duplicate names, the 2,500-feature limit,
+  event-time formats (ISO-8601 with `Z` or a `+HH:MM` offset, up to nine fraction
+  digits; Unix seconds for `Fractional`) and value types are checked as SageMaker
+  checks them, with its error codes and messages (checked against SageMaker).
+  The offline store uses SageMaker's layout
+  (`<S3Uri>/<account>/sagemaker/<region>/offline-store/<group>-<created>/data/year=/month=/day=/hour=/`,
+  by event time), adds `write_time`, `api_invocation_time` and `is_deleted` to
+  every row, and records a `DeleteRecord` as an `is_deleted` row. Unless
+  `DisableGlueTableCreation` is set, `CreateFeatureGroup` registers a Glue table
+  over it (`sagemaker_featurestore.<group>_<created>`, or the given
+  `DataCatalogConfig`), so Athena queries it, point-in-time joins included.
 - **Model Monitor.** Monitoring schedules plus endpoint **data capture** (the
   real `captureData` envelope) written to S3, with a violations report.
 - **Model Registry.** Versioned model package groups and packages with approval
@@ -726,8 +740,10 @@ The implemented surface:
   run pipelines through the SDK's local pipeline session (see above).
 - Compute is local Docker containers, not managed instances; `instance_type` is
   cosmetic (`local_gpu` requests all GPUs).
-- The Feature Store online store is in-memory (lost on restart); the offline store
-  is plain Parquet append, not the managed Glue/Iceberg-cataloged store.
+- The Feature Store online store is in-memory (lost on restart). The offline
+  store writes each record at once, one Parquet file per record (SageMaker
+  buffers up to 15 minutes and batches), and supports the Glue table format
+  only, not Iceberg.
 - Model Monitor produces a one-shot violations report, not scheduled drift
   detection. HPO uses a TPE (Syne Tune) or random searcher, not AWS's Bayesian
   tuner. `ServerlessConfig` is accepted and echoed back, but endpoints are still
