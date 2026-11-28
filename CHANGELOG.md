@@ -11,6 +11,26 @@ versioned entries below.
 
 ## Unreleased
 
+## v0.7.4 (2026-11-28)
+
+The SageMaker Feature Store behaves as SageMaker does, checked against SageMaker
+itself. Its online store keeps the latest event time, its validation and errors
+match, and its offline store is a Glue table that Athena runs point-in-time
+queries over. Glue Python shell job output goes to the log groups Glue uses.
+
+### Changed
+
+- **SageMaker**: the Feature Store online store keeps the latest event time per record id, not the last write. A write at the same event time replaces the record. `DeleteRecord` takes effect at or after the stored event time and hides later writes with earlier event times
+- **SageMaker**: `PutRecord`, `DeleteRecord` and `GetRecord` parse event times and values as SageMaker does:
+  - ISO-8601 with `Z` or an offset up to `±18:00`, 1 to 9 fraction digits, `24:00:00` and `23:59:60`, within years 0000 to 9999 in UTC
+  - Unix seconds for `Fractional` event times
+  - Integral values as 64-bit integers, so `001` is `1`
+  - Refusals use `ValidationError` and SageMaker's messages, for unknown groups too
+- **SageMaker**: `CreateFeatureGroup` refuses invalid, reserved and duplicate feature names, unknown feature types, more than 2,500 features, and a missing or `Integral` event time, with SageMaker's messages
+- **SageMaker**: the offline store uses SageMaker's S3 layout, partitioned by event time, and writes uncompressed Parquet with `write_time`, `api_invocation_time` and `is_deleted`. `DeleteRecord` adds an `is_deleted` row. `CreateFeatureGroup` registers `sagemaker_featurestore.<group>_<created>` in the Glue Data Catalog unless `DisableGlueTableCreation` is set, so Athena queries it
+- **Athena**: tables read their subfolders, as Athena does, and booleans come back as `true` and `false`
+- **Glue**: Python shell job output goes to `/aws-glue/python-jobs/output` and `/error`, as on Glue
+
 ## v0.7.3 (2026-11-06)
 
 Glue Python shell jobs run as they do on AWS: plain Python 3.9 with Glue's
