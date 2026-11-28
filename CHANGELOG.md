@@ -11,6 +11,16 @@ versioned entries below.
 
 ## Unreleased
 
+## v0.7.6 (2026-11-29)
+
+oblako's PostgreSQL accepts TLS, as RDS does, so Feast and psycopg connect with
+their default `sslmode=require`. `oblako down rds` also stops the RDS control plane.
+
+### Changed
+
+- **RDS**: PostgreSQL serves TLS with a self-signed certificate each container makes when it first starts, for `oblako up rds`, `docker compose up rds` and the DB instances and read replicas created through the RDS API. Clients that default to `sslmode=require`, such as psycopg and Feast's Postgres stores, connect as they are. `verify-full` is not available, since no certificate is trusted ahead of time
+- **RDS**: `oblako down rds` stops the rds-control proxy that `oblako up rds` starts
+
 ## v0.7.5 (2026-11-28)
 
 Fixes for 0.7.4. The Feature Store offline store installs what it needs, and Athena
