@@ -506,14 +506,17 @@ class SageMakerApp:
                 await run_in_threadpool(self.executor.put_record, name, record)
                 return _rest_json({})
             if request.method == "DELETE":
-                if not request.query_params.get("EventTime"):
+                event_time = request.query_params.get("EventTime")
+                if not event_time:
                     return _rest_json(
                         {"Message": "EventTime is required"},
                         status=400,
                         error_type="ValidationException",
                     )
                 rid = request.query_params.get("RecordIdentifierValueAsString", "")
-                await run_in_threadpool(self.executor.delete_record, name, rid)
+                await run_in_threadpool(
+                    self.executor.delete_record, name, rid, event_time
+                )
                 return _rest_json({})
             # GET
             rid = request.query_params.get("RecordIdentifierValueAsString", "")
@@ -522,15 +525,13 @@ class SageMakerApp:
                 self.executor.get_record, name, rid, features
             )
             return _rest_json({"Record": record} if record else {})
-        except KeyError:
+        except KeyError as err:  # an unknown group: SageMaker answers it as below
             return _rest_json(
-                {"Message": f"feature group {name} not found"},
-                status=404,
-                error_type="ResourceNotFound",
+                {"Message": err.args[0]}, status=400, error_type="ValidationError"
             )
         except Exception as err:
             return _rest_json(
-                {"Message": str(err)}, status=400, error_type="ValidationException"
+                {"Message": str(err)}, status=400, error_type="ValidationError"
             )
 
     async def batch_get_record(self, request: Request) -> Response:
