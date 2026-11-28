@@ -111,3 +111,37 @@ def test_dashboard_listens_on_this_machine_only_by_default():
     assert cli.build_parser().parse_args(["dashboard"]).host == "127.0.0.1"
     wide = cli.build_parser().parse_args(["dashboard", "--host", "0.0.0.0"])
     assert wide.host == "0.0.0.0"
+
+
+def test_athena_starts_iceberg_and_trino_first(monkeypatch, capsys):
+    # Athena's queries run on Trino, which reads Iceberg tables from the REST catalog
+    order = []
+
+    class Recorded(FakeService):
+        def start(self):
+            order.append(self.name)
+
+    class Platform:
+        iceberg = Recorded("iceberg", ready=True)
+        trino = Recorded("trino", ready=True)
+
+    monkeypatch.setattr(cli, "_check_docker", lambda: None)
+    monkeypatch.setattr(cli, "Oblako", Platform)
+    monkeypatch.setattr(cli.host, "start", lambda name: order.append(name) or "url")
+    up("athena")
+    assert order == ["iceberg", "trino", "athena"]
+    assert capsys.readouterr().out.startswith("iceberg: ready\ntrino: ready\n")
+
+
+def test_athena_stops_when_trino_is_not_ready(monkeypatch):
+    class Platform:
+        iceberg = FakeService("iceberg", ready=True)
+        trino = FakeService("trino", ready=False)
+
+    started = []
+    monkeypatch.setattr(cli, "_check_docker", lambda: None)
+    monkeypatch.setattr(cli, "Oblako", Platform)
+    monkeypatch.setattr(cli.host, "start", lambda name: started.append(name))
+    with pytest.raises(SystemExit) as exit_:
+        up("athena")
+    assert exit_.value.code == 1 and started == []

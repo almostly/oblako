@@ -41,6 +41,8 @@ def _check_docker():
 # -----------------------------------------------------------------------------------------------
 def cmd_up(args):
     """Start all services, or a single named service."""
+    if args.service == "athena":  # its queries run on Trino, which needs Iceberg
+        _start_athena_engines(args.timeout)
     if args.service in host.ENGINES:  # an in-process engine: no container
         try:
             url = host.start(args.service)
@@ -76,6 +78,22 @@ def cmd_up(args):
     # A CI step that starts services must fail when one never became ready
     if not all(readiness.values()):
         sys.exit(1)
+
+
+def _start_athena_engines(timeout: float) -> None:
+    """Start the Iceberg REST catalog and Trino, which Athena's queries run on."""
+    _check_docker()
+    oblako = Oblako()
+    for svc in (oblako.iceberg, oblako.trino):
+        try:
+            svc.start()
+        except PortInUseError as err:
+            print(f"Error: {err}")
+            sys.exit(1)
+        ready = svc.wait_ready(timeout=timeout)
+        print(f"{svc.name}: {'ready' if ready else 'not ready'}")
+        if not ready:
+            sys.exit(1)
 
 
 def cmd_down(args):
