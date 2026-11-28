@@ -129,6 +129,19 @@ def test_rds_postgres_starts_with_tls():
     assert RdsService(engine="mysql").command is None
 
 
+def test_compose_rds_starts_as_oblako_up_rds_does():
+    """docker-compose.yml starts Postgres with the same TLS command."""
+    from pathlib import Path
+
+    import yaml
+
+    from oblako.services.rds import RdsService
+
+    compose = Path(__file__).parents[2] / "docker-compose.yml"
+    rds = yaml.safe_load(compose.read_text())["services"]["rds"]
+    assert rds["command"] == RdsService().command
+
+
 def test_rds_service_mysql_engine():
     from oblako.services.rds import RdsService
 
