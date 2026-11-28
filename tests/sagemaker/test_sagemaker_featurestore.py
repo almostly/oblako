@@ -521,7 +521,12 @@ def test_offline_store_uses_sagemakers_layout_and_columns(clients, offline_store
 def test_offline_store_without_pyarrow_is_refused_up_front(clients, monkeypatch):
     from oblako.engines.sagemaker import executor
 
+    def created(*_args, **_kwargs):
+        raise AssertionError("an S3 location or Glue table was created")
+
     monkeypatch.setattr(executor, "_has_pyarrow", lambda: False)
+    monkeypatch.setattr(executor, "_s3_client", created)
+    monkeypatch.setattr(executor, "_glue_client", created)
     sm, _ = clients
     fg = f"fg-no-arrow-{uuid.uuid4().hex[:8]}"
     with pytest.raises(sm.exceptions.ClientError, match=r"oblako\[sagemaker\]"):
