@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import contextlib
 import datetime
-import importlib.util
 import decimal
 import io
 import json
@@ -1893,8 +1892,12 @@ def _resolve_offline_store(name: str, req: dict) -> dict:
 
 
 def _has_pyarrow() -> bool:
-    """Whether pyarrow, which the offline store writes Parquet with, is installed."""
-    return importlib.util.find_spec("pyarrow") is not None
+    """Whether pyarrow, which the offline store writes Parquet with, imports."""
+    try:
+        import pyarrow.parquet  # noqa: F401
+    except ImportError:
+        return False
+    return True
 
 
 def _glue_client():
