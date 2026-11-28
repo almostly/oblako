@@ -105,6 +105,19 @@ def test_rds_service_control_client():
     assert rds.meta.service_model.service_name == "rds"
 
 
+def test_rds_stop_stops_its_control_plane(monkeypatch):
+    """`oblako down rds` stops the control plane `oblako up rds` started."""
+    from oblako.engines import host
+    from oblako.services.base import Service
+    from oblako.services.rds import RdsService
+
+    stopped: list[str] = []
+    monkeypatch.setattr(host, "stop", lambda name: stopped.append(name) or True)
+    monkeypatch.setattr(Service, "stop", lambda self: stopped.append(self.name))
+    RdsService().stop()
+    assert stopped == ["rds-control", "rds"]
+
+
 def test_rds_service_mysql_engine():
     from oblako.services.rds import RdsService
 

@@ -147,6 +147,14 @@ class RdsService(Service):
         if self.control_port == ports.RDS_CONTROL:
             host.start("rds-control")
 
+    def stop(self) -> None:
+        """Stop the RDS control plane :meth:`start` started, then the engine."""
+        from oblako.engines import host
+
+        if self.control_port == ports.RDS_CONTROL:
+            host.stop("rds-control")
+        super().stop()
+
     def get_client(self):
         """boto3 ``rds`` control-plane client (RDS instances + Aurora clusters)."""
         from . import boto
