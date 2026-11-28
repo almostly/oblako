@@ -60,8 +60,10 @@ def _wait(rds, iid):
 
 
 def _connect(instance):
+    """Connect as RDS clients do: TLS required, as psycopg and Feast default to."""
     endpoint = instance["Endpoint"]
     return psycopg.connect(
+        sslmode="require",
         host=endpoint["Address"],
         port=endpoint["Port"],
         user="app",
@@ -86,6 +88,7 @@ def test_instance_replica_logical_and_promotion(rds):
     assert created["Endpoint"]["Address"] == "pytest-pub.us-east-1.rds.localhost"
     pub = _wait(rds, "pytest-pub")
     with _connect(pub) as conn:
+        assert conn.info.pgconn.ssl_in_use
         conn.execute("CREATE TABLE orders (id int PRIMARY KEY, total numeric)")
         conn.execute(
             "INSERT INTO orders SELECT g, g * 1.5 FROM generate_series(1, 100) g"
@@ -103,6 +106,7 @@ def test_instance_replica_logical_and_promotion(rds):
         states = conn.execute("SELECT state FROM pg_stat_replication").fetchall()
         assert states == [("streaming",)]
     with _connect(rep) as conn:
+        assert conn.info.pgconn.ssl_in_use
         count = _eventually(
             lambda: conn.execute("SELECT count(*) FROM orders").fetchone()[0], 101
         )

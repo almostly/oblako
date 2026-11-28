@@ -50,7 +50,7 @@ if [ ! -s "$PGDATA/PG_VERSION" ]; then
     -D "$PGDATA" -R -X stream
 fi
 exec gosu postgres postgres -c port="$PORT" -c hot_standby=on \\
-  -c max_wal_senders=10 -c max_replication_slots=10
+  -c max_wal_senders=10 -c max_replication_slots=10 "$@"
 """
 
 _lock = threading.RLock()
@@ -266,18 +266,22 @@ def _primary_spec(instance_id: str, record: dict) -> dict:
     """Return the container spec of a primary: postgres settings, env and volumes."""
     port = record["port"]
     wal_level = "logical" if record["logical"] else "replica"
+    from oblako.services.rds import POSTGRES_TLS_ARGS, postgres_tls_command
+
     return {
-        "command": [
-            "postgres",
-            "-c",
-            f"port={port}",
-            "-c",
-            f"wal_level={wal_level}",
-            "-c",
-            "max_wal_senders=10",
-            "-c",
-            "max_replication_slots=10",
-        ],
+        "entrypoint": postgres_tls_command(
+            [
+                "-c",
+                f"port={port}",
+                "-c",
+                f"wal_level={wal_level}",
+                "-c",
+                "max_wal_senders=10",
+                "-c",
+                "max_replication_slots=10",
+                *POSTGRES_TLS_ARGS,
+            ]
+        ),
         "environment": {
             "POSTGRES_USER": record["user"],
             "POSTGRES_PASSWORD": record["password"],
@@ -292,11 +296,19 @@ def _primary_spec(instance_id: str, record: dict) -> dict:
 
 def _replica_spec(instance_id: str, record: dict) -> dict:
     """Return the container spec of a replica that streams from its source."""
+    from oblako.services.rds import POSTGRES_TLS_ARGS, POSTGRES_TLS_SETUP
+
     source = get(record["source"])
     if source is None:
         raise RuntimeError(f"source instance {record['source']} is gone")
     return {
-        "entrypoint": ["bash", "-c", _REPLICA_ENTRYPOINT],
+        "entrypoint": [
+            "bash",
+            "-c",
+            f"{POSTGRES_TLS_SETUP}\n{_REPLICA_ENTRYPOINT}",
+            "replica",
+            *POSTGRES_TLS_ARGS,
+        ],
         "environment": {
             "PGDATA": PGDATA,
             "PORT": str(record["port"]),

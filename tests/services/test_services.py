@@ -118,6 +118,17 @@ def test_rds_stop_stops_its_control_plane(monkeypatch):
     assert stopped == ["rds-control", "rds"]
 
 
+def test_rds_postgres_starts_with_tls():
+    """Postgres makes its own certificate and turns TLS on, as RDS accepts TLS."""
+    from oblako.services.rds import RdsService
+
+    command = RdsService().command
+    assert command[:2] == ["bash", "-c"]
+    assert "openssl req -x509" in command[2]
+    assert "exec docker-entrypoint.sh postgres -c ssl=on" in command[2]
+    assert RdsService(engine="mysql").command is None
+
+
 def test_rds_service_mysql_engine():
     from oblako.services.rds import RdsService
 

@@ -17,6 +17,7 @@ SQL behavior, simulated topology.
 """
 
 import importlib
+import shlex
 from typing import TypedDict
 
 from oblako import config, ports
@@ -32,6 +33,36 @@ POSTGRES_IMAGE = (
     "pgvector/pgvector"
     "@sha256:40d828eda66737aaacb934387a337babf1455ebd56e9bdd13fc08e211257c972"
 )
+
+
+# RDS accepts TLS, and Postgres clients such as psycopg and Feast ask for it by
+# default (sslmode=require). Each container makes its own self-signed certificate
+# the first time it starts, so no key ships with the image or is shared.
+_TLS_DIR = "/var/lib/postgresql/tls"
+POSTGRES_TLS_SETUP = (
+    f"[ -s {_TLS_DIR}/server.key ] || {{ mkdir -p {_TLS_DIR}"
+    " && openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj /CN=localhost"
+    f" -keyout {_TLS_DIR}/server.key -out {_TLS_DIR}/server.crt 2>/dev/null"
+    f" && chown -R postgres:postgres {_TLS_DIR} && chmod 600 {_TLS_DIR}/server.key; }}"
+)
+POSTGRES_TLS_ARGS = [
+    "-c",
+    "ssl=on",
+    "-c",
+    f"ssl_cert_file={_TLS_DIR}/server.crt",
+    "-c",
+    f"ssl_key_file={_TLS_DIR}/server.key",
+]
+
+
+def postgres_tls_command(postgres_args: list[str]) -> list[str]:
+    """Return a container command that makes the TLS certificate, then starts Postgres.
+
+    It runs through the image's entrypoint, so a new data directory is still
+    initialized as usual.
+    """
+    run = shlex.join(["docker-entrypoint.sh", "postgres", *postgres_args])
+    return ["bash", "-c", f"{POSTGRES_TLS_SETUP} && exec {run}"]
 
 
 class _EngineSpec(TypedDict):
@@ -102,6 +133,9 @@ class RdsService(Service):
             ports=[PortMapping(container_port=spec["container_port"], host_port=port)],
             environment=environment,
             volumes={spec["volume"]: {"bind": spec["data_dir"], "mode": "rw"}},
+            command=postgres_tls_command(POSTGRES_TLS_ARGS)
+            if engine == "postgres"
+            else None,
         )
         self.engine = engine
         self.host_port = port
