@@ -127,9 +127,17 @@ class TrinoService(Service):
             headers["X-Trino-Session"] = ",".join(
                 f"{k}={v}" for k, v in session.items()
             )
-        result = httpx.post(
-            f"{base}/v1/statement", content=sql, headers=headers, timeout=timeout
-        ).json()
+        try:
+            result = httpx.post(
+                f"{base}/v1/statement", content=sql, headers=headers, timeout=timeout
+            ).json()
+        except httpx.ConnectError:
+            return {
+                "error": {
+                    "message": f"Trino is not running on {base}: start it with "
+                    "`oblako up trino` (or `oblako up athena`)"
+                }
+            }
         rows: list = []
         columns: list[str] | None = None
         types: list[str] = []

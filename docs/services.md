@@ -583,8 +583,10 @@ The Glue engine (`oblako up glue`, :8486) is the catalog Athena, Trino and the
 Each database is also a REST namespace. Trino's `awsdatacatalog` catalog is the
 Hive connector with this engine as its Glue metastore, and Iceberg tables in it
 are redirected to the `iceberg` catalog. Athena's `AwsDataCatalog` maps to it,
-so a query sees both kinds of table. Start them with `oblako up iceberg` and
-`oblako up trino` (which starts the Glue engine too).
+so a query sees both kinds of table. `oblako up athena` starts the Iceberg REST
+catalog, Trino and the Glue engine with it (`oblako up iceberg` and
+`oblako up trino` start them on their own); a query while Trino is down fails
+with a `StateChangeReason` that says so.
 
 Athena:
 

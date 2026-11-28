@@ -28,3 +28,13 @@ def test_iceberg_catalog_properties_written(tmp_path, monkeypatch):
     assert "iceberg.rest-catalog.uri=http://host.docker.internal:8181" in props
     assert "s3.endpoint=http://host.docker.internal:9000" in props
     assert "s3.path-style-access=true" in props
+
+
+def test_query_says_trino_is_not_running():
+    from oblako.services.trino import TrinoService
+
+    result = TrinoService(host_port=1).query("SELECT 1")  # nothing listens on port 1
+    assert result["error"]["message"] == (
+        "Trino is not running on http://localhost:1: start it with `oblako up trino` "
+        "(or `oblako up athena`)"
+    )
