@@ -139,6 +139,21 @@ def test_delete_record_follows_the_event_time(clients):
     sm.delete_feature_group(FeatureGroupName=fg)
 
 
+def test_integral_values_are_kept_as_integers(clients):
+    sm, fs = clients
+    fg = f"fg-integral-{uuid.uuid4().hex[:8]}"
+    defs = [{"FeatureName": "customer_id", "FeatureType": "Integral"}, *DEFS[1:]]
+    _online_group(sm, fg, defs)
+    _put(fs, fg, "1", 30, "2026-08-25T00:00:00Z")
+    _put(fs, fg, "001", 31, "2026-08-26T00:00:00Z")  # the same id
+    got = fs.get_record(FeatureGroupName=fg, RecordIdentifierValueAsString="1")
+    values = {f["FeatureName"]: f["ValueAsString"] for f in got["Record"]}
+    assert values["customer_id"] == "1" and values["age"] == "31"
+    _put(fs, fg, "2", "+5", "2026-08-25T00:00:00Z")
+    assert _age(fs, fg, "2") == "5"
+    sm.delete_feature_group(FeatureGroupName=fg)
+
+
 def test_fractional_event_time_is_unix_seconds(clients):
     sm, fs = clients
     fg = f"fg-fractional-{uuid.uuid4().hex[:8]}"
@@ -165,6 +180,8 @@ ACCEPTED_TIMES = [
     "2026-08-25T02:00:00+02:00",
     "2026-08-25T00:00:00-05:00",
     "2026-08-25T00:00:00.5+02:00",
+    "2026-08-25T00:00:00+18:00",
+    "2026-08-25T00:00:00-18:00",
     "2026-08-25T00:00:00z",
     "2026-08-25t00:00:00Z",
     "2026-08-25T24:00:00Z",
@@ -186,6 +203,11 @@ REFUSED_TIMES = [
     " 2026-08-25T00:00:00Z",
     "2026-08-25T00:00:00,5Z",
     "2026-02-30T00:00:00Z",
+    "2026-08-25T00:00:00+18:01",
+    "2026-08-25T00:00:00+19:00",
+    "2026-08-25T00:00:00+05:60",
+    "9999-12-31T23:59:59-05:00",  # year 10000 in UTC
+    "0000-01-01T00:00:00+05:00",  # before year 0000 in UTC
     "1756000000",
     "",
 ]
@@ -291,6 +313,12 @@ def test_put_record_refuses_values_as_sagemaker_does(clients):
         (
             [*DEFS, {"FeatureName": "age", "FeatureType": "String"}],
             "Validation Error: FeatureDefinitions cannot have duplicate feature names.",
+        ),
+        (
+            [*DEFS, {"FeatureName": "flag", "FeatureType": "Boolean"}],
+            "1 validation error detected: Value 'Boolean' at "
+            "'featureDefinitions.5.member.featureType' failed to satisfy constraint: "
+            "Member must satisfy enum value set: [Integral, Fractional, String]",
         ),
         (
             DEFS[1:],

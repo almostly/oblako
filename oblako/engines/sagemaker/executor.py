@@ -1396,20 +1396,26 @@ class SageMakerExecutor:
                     f"FeatureValue. Provide a FeatureValue with the name [{required}]."
                 )
         for feature, value in values.items():
-            _cast_feature(feature, value, types[feature])
+            cast = _cast_feature(feature, value, types[feature])
+            if types[feature] == "Integral":  # SageMaker keeps 001 as 1
+                values[feature] = str(cast)
         event_name = meta["EventTimeFeatureName"]
         event_ns = _event_time_ns(values[event_name], types[event_name])
         rid = values[meta["RecordIdentifierFeatureName"]]
-        if online_enabled:
-            with self._lock:
+        # the offline write goes first, so a failed one leaves the online store as
+        # it was
+        if offline_uri:
+            _offline_append(meta, values, event_ns, offline_uri, deleted=False)
+        with self._lock:
+            if self._feature_groups.get(name) is not meta:  # deleted meanwhile
+                return
+            if offline_uri:  # SageMaker reports the status once data has arrived
+                meta["OfflineStoreStatus"] = {"Status": "Active"}
+            if online_enabled:
                 store = self._online.setdefault(name, {})
                 held = store.get(rid)
                 if held is None or event_ns >= held[0]:
                     store[rid] = (event_ns, values)
-        if offline_uri:
-            _offline_append(meta, values, event_ns, offline_uri, deleted=False)
-            with self._lock:  # SageMaker reports the status once data has arrived
-                meta["OfflineStoreStatus"] = {"Status": "Active"}
 
     def get_record(
         self, name: str, record_id: str, feature_names: list[str] | None
@@ -1419,6 +1425,9 @@ class SageMakerExecutor:
         Features come back in the group's definition order, as on SageMaker.
         """
         meta = self._feature_group(name)
+        id_name = meta["RecordIdentifierFeatureName"]
+        if _feature_types(meta)[id_name] == "Integral":
+            record_id = str(_cast_feature(id_name, record_id, "Integral"))
         with self._lock:
             held = self._online.get(name, {}).get(record_id)
         if not held or held[1] is None:
@@ -1444,21 +1453,24 @@ class SageMakerExecutor:
         offline_uri = (meta["OfflineStoreConfig"].get("S3StorageConfig") or {}).get(
             "ResolvedOutputS3Uri"
         )
+        types = _feature_types(meta)
         event_name = meta["EventTimeFeatureName"]
-        event_ns = _event_time_ns(event_time, _feature_types(meta)[event_name])
+        event_ns = _event_time_ns(event_time, types[event_name])
+        id_name = meta["RecordIdentifierFeatureName"]
+        if types[id_name] == "Integral":
+            record_id = str(_cast_feature(id_name, record_id, "Integral"))
+        if offline_uri:
+            values = {id_name: record_id, event_name: event_time}
+            _offline_append(meta, values, event_ns, offline_uri, deleted=True)
         with self._lock:
+            if self._feature_groups.get(name) is not meta:  # deleted meanwhile
+                return
+            if offline_uri:  # SageMaker reports the status once data has arrived
+                meta["OfflineStoreStatus"] = {"Status": "Active"}
             store = self._online.setdefault(name, {})
             held = store.get(record_id)
             if held is None or event_ns >= held[0]:
                 store[record_id] = (event_ns, None)
-        if offline_uri:
-            values = {
-                meta["RecordIdentifierFeatureName"]: record_id,
-                event_name: event_time,
-            }
-            _offline_append(meta, values, event_ns, offline_uri, deleted=True)
-            with self._lock:  # SageMaker reports the status once data has arrived
-                meta["OfflineStoreStatus"] = {"Status": "Active"}
 
     def _feature_group(self, name: str) -> dict:
         """Return a feature group, refused as the runtime refuses an unknown one."""
@@ -2112,6 +2124,13 @@ def _check_feature_definitions(req: dict) -> None:
                 f"{where} failed to satisfy constraint: Member must have length less "
                 "than or equal to 64"
             )
+        feature_type = d.get("FeatureType")
+        if feature_type not in _HIVE_TYPES:
+            errors.append(
+                f"Value '{feature_type}' at 'featureDefinitions.{index}.member."
+                "featureType' failed to satisfy constraint: Member must satisfy enum "
+                "value set: [Integral, Fractional, String]"
+            )
         if errors:
             count = (
                 "1 validation error"
@@ -2187,12 +2206,18 @@ def _event_time_ns(value: str, feature_type: str) -> int:
     seconds = int(moment.timestamp()) - shift + (86400 if next_day else 0)
     if match.group(8):
         offset = int(match.group(9)) * 3600 + int(match.group(10)) * 60
+        if int(match.group(10)) > 59 or offset > 18 * 3600:
+            raise ValueError(_STRING_EVENT_TIME_ERROR)
         seconds -= offset if match.group(8) == "+" else -offset
-    return seconds * 10**9 + int(fraction.ljust(9, "0"))
+    ns = seconds * 10**9 + int(fraction.ljust(9, "0"))
+    if not _MIN_EVENT_NS <= ns <= _MAX_EVENT_NS:  # in UTC, after the offset
+        raise ValueError(_STRING_EVENT_TIME_ERROR)
+    return ns
 
 
-_MIN_EVENT_NS = _event_time_ns("0000-01-01T00:00:00Z", "String")
-_MAX_EVENT_NS = _event_time_ns("9999-12-31T23:59:59.999999999Z", "String")
+# 0000-01-01T00:00:00Z and 9999-12-31T23:59:59.999999999Z
+_MIN_EVENT_NS = -62167219200 * 10**9
+_MAX_EVENT_NS = 253402300800 * 10**9 - 1
 _YEAR_ONE_SECONDS = _event_time_ns("0001-01-01T00:00:00Z", "String") // 10**9
 
 
