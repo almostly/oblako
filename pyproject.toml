@@ -70,6 +70,7 @@ sagemaker = [
     # (LocalSession moved to sagemaker.core.local; ModelTrainer/ModelBuilder add a
     # Mode.LOCAL_CONTAINER enum). >=3.4 also clears GHSA-5r2p-pjr8-7fh7.
     "sagemaker>=3.4,<4",
+    "pyarrow>=14",  # the Feature Store offline store writes Parquet
     "botocore[crt]",  # v3 login credential provider needs the CRT extra
     # Automatic Model Tuning (create_hyper_parameter_tuning_job) runs Syne Tune's
     # TPE as the internal searcher; optional, oblako falls back to random search

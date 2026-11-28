@@ -3686,6 +3686,7 @@ parquet = [
 ]
 sagemaker = [
     { name = "botocore", extra = ["crt"] },
+    { name = "pyarrow" },
     { name = "sagemaker" },
     { name = "syne-tune" },
 ]
@@ -3711,6 +3712,7 @@ requires-dist = [
     { name = "psycopg2-binary", specifier = ">=2.9" },
     { name = "pyarrow", marker = "extra == 'dev'", specifier = ">=14" },
     { name = "pyarrow", marker = "extra == 'parquet'", specifier = ">=14" },
+    { name = "pyarrow", marker = "extra == 'sagemaker'", specifier = ">=14" },
     { name = "pyiceberg", extras = ["pyarrow", "s3fs"], marker = "extra == 'dev'", specifier = ">=0.7" },
     { name = "pyiceberg", extras = ["pyarrow", "s3fs"], marker = "extra == 'iceberg'", specifier = ">=0.7" },
     { name = "pymysql", marker = "extra == 'mysql'", specifier = ">=1.1" },

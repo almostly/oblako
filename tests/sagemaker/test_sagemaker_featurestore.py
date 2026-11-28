@@ -518,6 +518,18 @@ def test_offline_store_uses_sagemakers_layout_and_columns(clients, offline_store
     assert deleted["age"] is None and deleted["event_time"] == "2026-08-24T08:00:00Z"
 
 
+def test_offline_store_without_pyarrow_is_refused_up_front(clients, monkeypatch):
+    from oblako.engines.sagemaker import executor
+
+    monkeypatch.setattr(executor, "_has_pyarrow", lambda: False)
+    sm, _ = clients
+    fg = f"fg-no-arrow-{uuid.uuid4().hex[:8]}"
+    with pytest.raises(sm.exceptions.ClientError, match=r"oblako\[sagemaker\]"):
+        _offline_group(sm, fg)
+    with pytest.raises(sm.exceptions.ClientError):  # nothing was created
+        sm.describe_feature_group(FeatureGroupName=fg)
+
+
 def test_offline_store_table_in_the_glue_catalog(clients, offline_store):
     from oblako.engines.sagemaker.executor import _glue_client
 

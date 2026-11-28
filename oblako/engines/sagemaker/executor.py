@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime
+import importlib.util
 import decimal
 import io
 import json
@@ -1854,6 +1855,11 @@ def _resolve_offline_store(name: str, req: dict) -> dict:
         return {}
     if config.get("TableFormat", "Glue") == "Iceberg":
         raise ValueError("oblako's offline store supports the Glue table format only")
+    if not _has_pyarrow():  # refused before any location or table is created
+        raise ValueError(
+            "oblako's Feature Store offline store writes Parquet with pyarrow, which "
+            "is not installed: pip install 'oblako[sagemaker]'"
+        )
     storage = dict(config.get("S3StorageConfig") or {})
     if not storage.get("S3Uri"):
         raise ValueError("OfflineStoreConfig.S3StorageConfig.S3Uri is required")
@@ -1884,6 +1890,11 @@ def _resolve_offline_store(name: str, req: dict) -> dict:
         config["DataCatalogConfig"] = catalog
     _create_offline_table(req, catalog, storage["ResolvedOutputS3Uri"])
     return config
+
+
+def _has_pyarrow() -> bool:
+    """Whether pyarrow, which the offline store writes Parquet with, is installed."""
+    return importlib.util.find_spec("pyarrow") is not None
 
 
 def _glue_client():
