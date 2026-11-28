@@ -511,7 +511,7 @@ class SageMakerApp:
                     return _rest_json(
                         {"Message": "EventTime is required"},
                         status=400,
-                        error_type="ValidationException",
+                        error_type="ValidationError",
                     )
                 rid = request.query_params.get("RecordIdentifierValueAsString", "")
                 await run_in_threadpool(
