@@ -11,6 +11,16 @@ versioned entries below.
 
 ## Unreleased
 
+## v0.7.5 (2026-11-28)
+
+Fixes for 0.7.4. The Feature Store offline store installs what it needs, and Athena
+starts the Trino engine it runs on.
+
+### Fixed
+
+- **SageMaker**: the `sagemaker` extra declares `pyarrow`, which the Feature Store offline store writes Parquet with. In 0.7.4 a plain install lacked it, so every `PutRecord` to a group with an offline store failed. A group with an offline store and no working pyarrow is now refused at `CreateFeatureGroup`, before any S3 location or Glue table is created
+- **Athena**: `oblako up athena` starts the Iceberg REST catalog and Trino before the Glue engine. Before, queries failed with `Errno 61`. A query while Trino is down says so and names the command that starts it
+
 ## v0.7.4 (2026-11-28)
 
 The SageMaker Feature Store behaves as SageMaker does, checked against SageMaker
