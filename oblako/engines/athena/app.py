@@ -183,7 +183,7 @@ class AthenaExecutor:
         writer = csv.writer(buffer)
         writer.writerow(columns)
         for row in rows:
-            writer.writerow(["" if v is None else v for v in row])
+            writer.writerow(["" if v is None else _text(v) for v in row])
         bucket, key = _split_uri(record["OutputLocation"])
         _s3_client().put_object(Bucket=bucket, Key=key, Body=buffer.getvalue().encode())
 
@@ -243,7 +243,7 @@ class AthenaExecutor:
             )
         header = {"Data": [{"VarCharValue": c} for c in columns]}
         data_rows = [
-            {"Data": [{} if v is None else {"VarCharValue": str(v)} for v in row]}
+            {"Data": [{} if v is None else {"VarCharValue": _text(v)} for v in row]}
             for row in rows
         ]
         column_info = [
@@ -389,6 +389,13 @@ class AthenaApp:
         """Delete a workgroup."""
         self.executor.workgroups.delete(req["WorkGroup"])
         return _json_response({})
+
+
+def _text(value: object) -> str:
+    """Render a result value as Athena does: booleans as ``true`` / ``false``."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
 
 
 def create_app(executor: AthenaExecutor | None = None) -> Starlette:
