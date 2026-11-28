@@ -52,6 +52,9 @@ hive.metastore.glue.aws-access-key=test
 hive.metastore.glue.aws-secret-key=test
 hive.iceberg-catalog-name=iceberg
 hive.non-managed-table-writes-enabled=true
+# Athena reads a table's subfolders too (a Feature Store offline store nests
+# its Parquet in year=/month=/day=/hour= folders under the table location)
+hive.recursive-directories=true
 fs.native-s3.enabled=true
 s3.endpoint=http://host.docker.internal:9000
 s3.region=us-east-1
