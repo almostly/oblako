@@ -427,7 +427,12 @@ def _offline_group(sm, fg, **offline):
         },
         RoleArn=ROLE,
     )
-    return sm.describe_feature_group(FeatureGroupName=fg)
+    desc = sm.describe_feature_group(FeatureGroupName=fg)
+    _OFFLINE_GROUPS.append((sm, desc))
+    return desc
+
+
+_OFFLINE_GROUPS: list = []  # deleted, with their Glue tables, after each test
 
 
 @pytest.fixture
@@ -442,7 +447,31 @@ def offline_store(clients):
         s3.create_bucket(Bucket=BUCKET)
     except s3.exceptions.ClientError:
         pass
-    return s3
+    yield s3
+    _drop_offline_groups()
+
+
+def _drop_offline_groups() -> None:
+    """Delete the groups a test made and the Glue tables registered for them.
+
+    DeleteFeatureGroup leaves the Glue table, as on SageMaker, so it is dropped here.
+    """
+    from oblako.engines.sagemaker.executor import _glue_client
+
+    glue = _glue_client()
+    while _OFFLINE_GROUPS:
+        sm, desc = _OFFLINE_GROUPS.pop()
+        sm.delete_feature_group(FeatureGroupName=desc["FeatureGroupName"])
+        offline = desc["OfflineStoreConfig"]
+        if offline.get("DisableGlueTableCreation"):
+            continue
+        catalog = offline["DataCatalogConfig"]
+        try:
+            glue.delete_table(
+                DatabaseName=catalog["Database"], Name=catalog["TableName"]
+            )
+        except glue.exceptions.EntityNotFoundException:
+            pass
 
 
 def _offline_rows(s3, resolved: str) -> list[tuple[str, dict]]:
