@@ -37,13 +37,15 @@ POSTGRES_IMAGE = (
 
 # RDS accepts TLS, and Postgres clients such as psycopg and Feast ask for it by
 # default (sslmode=require). Each container makes its own self-signed certificate
-# the first time it starts, so no key ships with the image or is shared.
+# the first time it starts, so no key ships with the image or is shared. openssl's
+# errors stay in the container log, and a half-made pair is made again.
 _TLS_DIR = "/var/lib/postgresql/tls"
 POSTGRES_TLS_SETUP = (
-    f"[ -s {_TLS_DIR}/server.key ] || {{ mkdir -p {_TLS_DIR}"
+    f"{{ [ -s {_TLS_DIR}/server.crt ] && [ -s {_TLS_DIR}/server.key ]; }}"
+    f" || {{ mkdir -p {_TLS_DIR}"
     " && openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj /CN=localhost"
-    f" -keyout {_TLS_DIR}/server.key -out {_TLS_DIR}/server.crt 2>/dev/null"
-    f" && chown -R postgres:postgres {_TLS_DIR} && chmod 600 {_TLS_DIR}/server.key; }}"
+    f" -keyout {_TLS_DIR}/server.key -out {_TLS_DIR}/server.crt; }}"
+    f" && chown -R postgres:postgres {_TLS_DIR} && chmod 600 {_TLS_DIR}/server.key"
 )
 POSTGRES_TLS_ARGS = [
     "-c",
