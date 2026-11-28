@@ -91,6 +91,7 @@ def test_run_passes_glue_arguments_and_succeeds(glue):
     )
     run = _wait(glue, "etl", body["JobRunId"])
     assert run["JobRunState"] == "SUCCEEDED"
+    assert run["LogGroupName"] == "/aws-glue/jobs"
     args = glue.calls[0]["args"]
     assert args[:4] == ["--JOB_NAME", "etl", "--JOB_RUN_ID", body["JobRunId"]]
     assert "--source" in args and "--target" in args
@@ -174,6 +175,7 @@ def test_python_shell_run_gets_libraries_modules_and_files(glue):
     )
     run = _wait(glue, "shell", body["JobRunId"])
     assert run["JobRunState"] == "SUCCEEDED" and run["MaxCapacity"] == 0.0625
+    assert run["LogGroupName"] == "/aws-glue/python-jobs"
     call = glue.calls[0]
     assert call["python_shell"] == {
         "library_set": "none",

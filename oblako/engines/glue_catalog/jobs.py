@@ -11,9 +11,9 @@ passes (``--JOB_NAME``, ``--JOB_RUN_ID`` and the job's arguments), so
 through the runner's Spark settings, with no endpoint in the script.
 
 A run's output goes where Glue sends it: the script's stdout to the CloudWatch
-Logs group ``/aws-glue/jobs/output`` and stderr to ``/aws-glue/jobs/error``, one
-stream per run id (in moto, when it is running), and to
-``~/.oblako/logs/glue-jobs/<run id>.log``.
+Logs group ``/aws-glue/jobs/output`` and stderr to ``/aws-glue/jobs/error``
+(``/aws-glue/python-jobs/...`` for a Python shell job), one stream per run id
+(in moto, when it is running), and to ``~/.oblako/logs/glue-jobs/<run id>.log``.
 
 Job bookmarks (``--job-bookmark-option job-bookmark-enable``) work for reads
 that name ``jobBookmarkKeys``: each run reads only the rows past what the last
@@ -265,7 +265,7 @@ def _start_job_run(body):
             "Arguments": arguments,
             "Timeout": timeout,
             "ExecutionTime": 0,
-            "LogGroupName": "/aws-glue/jobs",
+            "LogGroupName": _log_group(job["Command"]),
         }
         if "GlueVersion" in job:
             run["GlueVersion"] = job["GlueVersion"]
@@ -370,15 +370,22 @@ def _error_message(logs: str, exit_code: int) -> str:
     return (lines[-1].strip() if lines else f"exit code {exit_code}")[:2000]
 
 
-def _publish_logs(run_id: str, stdout: str, stderr: str) -> None:
+def _log_group(command: dict) -> str:
+    """Return the prefix of a job's log groups: Python shell jobs have their own."""
+    if command.get("Name") == "pythonshell":
+        return "/aws-glue/python-jobs"
+    return "/aws-glue/jobs"
+
+
+def _publish_logs(run_id: str, group: str, stdout: str, stderr: str) -> None:
     """Send the run's streams to CloudWatch Logs in moto, as Glue does (best effort)."""
     try:
         from oblako.services.boto import client
 
         logs = client("logs", f"http://localhost:{ports.MOTO}")
         for group, text in (
-            ("/aws-glue/jobs/output", stdout),
-            ("/aws-glue/jobs/error", stderr),
+            (f"{group}/output", stdout),
+            (f"{group}/error", stderr),
         ):
             try:
                 logs.create_log_group(logGroupName=group)
@@ -426,7 +433,9 @@ def _execute(name: str, run_id: str, command: dict, arguments: dict, timeout: in
         return
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     (LOG_DIR / f"{run_id}.log").write_text(result["logs"])
-    _publish_logs(run_id, result.get("stdout", ""), result.get("stderr", ""))
+    _publish_logs(
+        run_id, _log_group(command), result.get("stdout", ""), result.get("stderr", "")
+    )
     ok = result["exit_code"] == 0
     fields = {
         "JobRunState": "SUCCEEDED" if ok else "FAILED",
