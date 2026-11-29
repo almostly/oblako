@@ -231,7 +231,7 @@ def test_moto_service_defaults():
 
     svc = MotoService(host_port=5577)
     assert svc.name == "moto"
-    assert svc.image == "motoserver/moto:latest"
+    assert svc.image == "motoserver/moto:5.2.6"
     assert svc.endpoint_url == "http://localhost:5577"
     assert svc._port_bindings() == {"5000/tcp": 5577}
 
