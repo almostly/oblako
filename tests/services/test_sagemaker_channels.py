@@ -1,8 +1,10 @@
 """SageMaker channel names are folder names under the job's work directory."""
 
+from pathlib import Path
+
 import pytest
 
-from oblako.engines.sagemaker.executor import check_channel_names
+from oblako.engines.sagemaker.executor import SageMakerExecutor, check_channel_names
 
 
 @pytest.mark.parametrize("name", ["train", "validation", "my.channel-1_a", "x" * 64])
@@ -18,3 +20,23 @@ def test_names_that_escape_or_break_the_pattern_are_refused(name: str) -> None:
     """An absolute path, a separator or a dot folder could write outside the job."""
     with pytest.raises(ValueError, match="channelName"):
         check_channel_names([{"ChannelName": name}])
+
+
+def test_duplicate_channel_names_are_refused() -> None:
+    """Two inputs with one name would download into the same folder."""
+    with pytest.raises(ValueError, match="unique"):
+        check_channel_names([{"ChannelName": "train"}, {"ChannelName": "train"}])
+
+
+def test_download_refuses_an_escaping_name_before_touching_disk(tmp_path: Path) -> None:
+    """The downloader itself checks names, before it creates a folder or calls S3."""
+    channel = {
+        "ChannelName": "../escaped",
+        "DataSource": {"S3DataSource": {"S3Uri": "s3://bucket/prefix"}},
+    }
+    work = tmp_path / "job"
+    work.mkdir()
+    with pytest.raises(ValueError, match="channelName"):
+        SageMakerExecutor._download_channels(None, None, [channel], str(work))  # type: ignore[arg-type]
+    assert list(tmp_path.iterdir()) == [work]
+    assert list(work.iterdir()) == []

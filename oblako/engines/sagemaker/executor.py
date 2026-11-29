@@ -39,9 +39,13 @@ _CHANNEL_NAME = re.compile(r"[A-Za-z0-9.\-_]{1,64}")
 
 
 def check_channel_names(input_data_config: list[dict]) -> None:
-    """Raise ValueError for a ChannelName that isn't SageMaker's, or isn't one folder."""
+    """Raise ValueError for a ChannelName that isn't SageMaker's, isn't one folder, or repeats."""
+    seen: set[str] = set()
     for channel in input_data_config:
         cname = channel.get("ChannelName", "")
+        if cname in seen:
+            raise ValueError(f"Channel names must be unique; '{cname}' appears twice")
+        seen.add(cname)
         if not _CHANNEL_NAME.fullmatch(cname) or cname in (".", ".."):
             raise ValueError(
                 f"Value '{cname}' at 'inputDataConfig.channelName' failed to satisfy "

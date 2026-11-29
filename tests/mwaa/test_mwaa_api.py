@@ -127,3 +127,19 @@ def test_create_refuses_dot_dot(client):
     with pytest.raises(envs.MwaaError, match="pattern"):
         envs.create("..", {})
     assert envs.load() == {}
+
+
+def test_delete_drops_an_old_record_with_a_bad_name_and_keeps_home(
+    client, tmp_path, monkeypatch
+):
+    """A ".." record from before names were checked is removed, its folder untouched."""
+    from unittest.mock import MagicMock
+
+    envs._save({"..": {"Name": "..", "Status": "AVAILABLE"}})
+    monkeypatch.setattr(envs, "_docker", MagicMock)
+    monkeypatch.setattr(envs, "_stop", lambda client, name: None)
+    keep = tmp_path / "other-service.json"
+    keep.write_text("{}")
+    envs.delete("..")
+    assert envs.load() == {}
+    assert keep.exists()

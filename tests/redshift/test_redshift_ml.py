@@ -319,24 +319,27 @@ def test_data_api_create_model(cur):
 
 
 def test_users_queue_models_only_through_create_model(cur):
-    # the agent trains as each model's owner: a user can't queue SQL for it to run
+    # the agent trains as each model's creator: a user can't queue SQL for it to run
     if _one(cur, "SELECT count(*) FROM pg_roles WHERE rolname = 'ml_analyst'"):
         cur.execute("DROP OWNED BY ml_analyst CASCADE")
         cur.execute("DROP USER ml_analyst")
     cur.execute("CREATE USER ml_analyst PASSWORD 'Analyst1'")
-    cur.execute("GRANT SELECT ON ml_apps TO ml_analyst")
+    cur.execute("GRANT SELECT ON ml_apps TO ml_analyst")  # not ml_homes
     cur.execute("GRANT CREATE ON SCHEMA public TO ml_analyst")
     conn = psycopg2.connect(**{**PG, "user": "ml_analyst", "password": "Analyst1"})
     conn.autocommit = True
     analyst = conn.cursor()
     try:
-        with pytest.raises(psycopg2.Error, match="permission denied"):
-            analyst.execute(
-                "INSERT INTO pg_oblako.models (schema_name, model_name, owner, "
-                "function_name, target, query, features, spec, model_state, version) "
-                "VALUES ('public', 'x', 'oblako', 'f', 't', 'SELECT 1', '[]', '{}', "
-                "'TRAINING', 'v')"
-            )
+        for sql in (
+            "INSERT INTO pg_oblako.models (schema_name, model_name, owner, "
+            "function_name, target, query, features, spec, model_state, version) "
+            "VALUES ('public', 'x', 'oblako', 'f', 't', 'SELECT 1', '[]', '{}', "
+            "'TRAINING', 'v')",
+            "DELETE FROM pg_oblako.models",
+        ):
+            with pytest.raises(psycopg2.Error, match="permission denied"):
+                analyst.execute(sql)
+
         _create(
             analyst,
             "analyst_model",
@@ -344,15 +347,36 @@ def test_users_queue_models_only_through_create_model(cur):
             "FROM ml_apps) TARGET approved FUNCTION predict_analyst IAM_ROLE default "
             "MODEL_TYPE LINEAR_LEARNER",
         )
-        assert (
-            _one(
-                cur,
-                "SELECT owner FROM pg_oblako.models WHERE model_name = 'analyst_model'",
-            )
-            == "ml_analyst"
+        owner = "SELECT owner FROM pg_oblako.models WHERE model_name = 'analyst_model'"
+        assert _one(cur, owner) == "ml_analyst"
+
+        # queued directly, skipping CREATE MODEL's checks: the agent runs the query
+        # as the analyst, who can't read ml_homes, so training fails
+        spec = {
+            "model_type": "LINEAR_LEARNER",
+            "problem_type": "regression",
+            "auto": False,
+            "autopilot": False,
+            "settings": {},
+        }
+        analyst.execute(
+            "SELECT pg_oblako.record_model(current_user, 'public', 'sneaky', "
+            "'predict_sneaky', 'price', 'SELECT sqft, beds, price FROM ml_homes', "
+            "%s, %s, 'job')",
+            (json.dumps(["sqft", "beds"]), json.dumps(spec)),
         )
+        with pytest.raises(RuntimeError, match="permission denied"):
+            wait_for_model(analyst, "sneaky", timeout=120)
+
+        # nor can a queued model take over a function that already exists
+        with pytest.raises(psycopg2.Error, match="already exists"):
+            analyst.execute(
+                "SELECT pg_oblako.record_model(current_user, 'public', 'takeover', "
+                "'predict_analyst', 'approved', 'SELECT 1', '[]', '{}', 'job')"
+            )
         analyst.execute("DROP MODEL analyst_model")
     finally:
         conn.close()
+        cur.execute("DELETE FROM pg_oblako.models WHERE model_name = 'sneaky'")
         cur.execute("DROP OWNED BY ml_analyst CASCADE")
         cur.execute("DROP USER ml_analyst")
