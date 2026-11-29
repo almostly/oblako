@@ -10,15 +10,18 @@ against an AWS account.
 oblako assumes that everyone who can reach it is you. Its job is to keep other
 machines and other web pages from reaching it:
 
-- **Network.** Services and the Python engines listen on `127.0.0.1` and `::1`.
-  On Docker engines other than Docker Desktop they also listen on the docker
+- **Network.** Services and engines listen on `127.0.0.1`. On Docker engines
+  other than Docker Desktop, the ones containers call also listen on the docker
   bridge's gateway, which only the machine's containers reach. If oblako can't
-  find that gateway, it listens on `127.0.0.1` only. `OBLAKO_BIND_ADDRESS`
-  opens it to a network on purpose (see Network exposure in
+  find that gateway, they listen on `127.0.0.1` only. `OBLAKO_BIND_ADDRESS`
+  opens them to a network on purpose (see Network exposure in
   [the quickstart](quickstart.md)).
-- **Dashboard.** It answers only requests addressed to `localhost`,
-  `127.0.0.1` or `::1`, which stops DNS rebinding. It refuses requests that a
-  page on another site sends. It serves files only from its own build.
+- **Dashboard.** It listens on `127.0.0.1`. It answers only requests addressed
+  to `localhost`, `127.0.0.1` or `::1`, which stops a web page from reaching it
+  through DNS rebinding, and it refuses requests that a page on another site
+  sends. It serves files only from its own build. With `--host`, other machines
+  can reach it: the Host check doesn't stop a caller who sends
+  `Host: localhost`, and `OBLAKO_DASHBOARD_HOSTS` adds names it answers.
 - **Inputs that name files or run SQL.** SageMaker channel names and MWAA
   environment names must match AWS's patterns, so they can't name a folder
   outside their own. Redshift ML trains each model logged in as the user who
@@ -28,7 +31,7 @@ machines and other web pages from reaching it:
 
 | Area | On AWS | On oblako |
 |---|---|---|
-| Credentials | Requests must be signed (SigV4) with valid keys. | Any keys, or none, are accepted. |
+| Credentials | Requests must be signed (SigV4) with valid keys. | Any keys are accepted; signatures aren't checked. |
 | IAM policies | Every request is checked against identity and resource policies. | Not checked. The IAM simulator (`evaluate`, `can_assume`) ignores `Condition`, `NotAction`, `NotResource`, policy variables and permissions boundaries, so it can return `Allow` where AWS denies. |
 | S3 bucket policies | Enforced. | Stored and returned, not enforced. |
 | KMS, Secrets Manager | Key policies and IAM control `Decrypt` and `GetSecretValue`. | Served by moto without authorization. |
