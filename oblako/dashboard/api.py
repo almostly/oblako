@@ -2,13 +2,16 @@
 
 import importlib.util
 import json
+import os
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, PlainTextResponse
 from oblako.services.platform import Oblako
 from oblako.services import sfn_templates
 from oblako import config, ports
@@ -40,6 +43,36 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# The dashboard has no login and runs code, so only requests for a local name reach it.
+# A Host check stops DNS rebinding; an Origin check stops other sites posting to it.
+LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+def allowed_hosts() -> frozenset[str]:
+    """Return the host names the dashboard answers: local names plus OBLAKO_DASHBOARD_HOSTS."""
+    extra = os.environ.get("OBLAKO_DASHBOARD_HOSTS", "")
+    return LOCAL_HOSTS | {h.strip().lower() for h in extra.split(",") if h.strip()}
+
+
+def _hostname(value: str) -> str:
+    """Return the host name in a Host header or an origin, without port or brackets."""
+    return (urlsplit(value if "//" in value else f"//{value}").hostname or "").lower()
+
+
+@app.middleware("http")
+async def guard_requests(
+    request: Request, call_next: Callable[[Request], Awaitable[Response]]
+) -> Response:
+    """Refuse requests for a foreign Host, and state changes sent by a foreign page."""
+    hosts = allowed_hosts()
+    if _hostname(request.headers.get("host", "")) not in hosts:
+        return PlainTextResponse("Host not allowed", status_code=400)
+    origin = request.headers.get("origin")
+    if request.method not in SAFE_METHODS and origin and _hostname(origin) not in hosts:
+        return PlainTextResponse("Origin not allowed", status_code=403)
+    return await call_next(request)
 
 
 # -----------------------------------------------------------------------------------------------
@@ -1899,8 +1932,9 @@ if DIST_DIR.exists():
 
     @app.get("/{path:path}")
     def serve_frontend(path: str):
-        file = DIST_DIR / path
-        if file.exists() and file.is_file() and file.name != "index.html":
+        root = DIST_DIR.resolve()
+        file = (root / path).resolve()
+        if file.is_relative_to(root) and file.is_file() and file.name != "index.html":
             return FileResponse(file)
         return FileResponse(DIST_DIR / "index.html", headers=_NO_CACHE)
 

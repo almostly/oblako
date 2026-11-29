@@ -180,7 +180,8 @@ def cmd_dashboard(args):
         # the dashboard has no login, and it can read buckets and run SQL
         print(
             f"Warning: the dashboard will listen on {args.host}, so other machines "
-            "can reach it without a login."
+            "can reach it without a login. It answers only the host names in "
+            "OBLAKO_DASHBOARD_HOSTS besides localhost."
         )
     print(f"Starting oblako dashboard on http://localhost:{port}")
     webbrowser.open(f"http://localhost:{port}")
