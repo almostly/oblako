@@ -171,9 +171,10 @@ def test_other_engines_add_the_bridge_gateway(monkeypatch):
     assert backends.bind_addresses(engine) == ["127.0.0.1", "172.17.0.1"]
 
 
-def test_unknown_gateway_falls_back_to_all_interfaces(monkeypatch):
+def test_unknown_gateway_falls_back_to_loopback(monkeypatch):
+    # never every interface by accident: the services use fixed credentials
     monkeypatch.delenv("OBLAKO_BIND_ADDRESS", raising=False)
-    assert backends.bind_addresses(_Engine("Fedora", gateway=None)) == ["0.0.0.0"]
+    assert backends.bind_addresses(_Engine("Fedora", gateway=None)) == ["127.0.0.1"]
 
 
 def test_bind_address_override(monkeypatch):

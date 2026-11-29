@@ -44,6 +44,7 @@ from starlette.responses import Response
 from starlette.routing import Route
 
 from oblako import ports
+from oblako.engines import listen
 from oblako.engines.identity import claim_port, identify, is_engine
 
 __all__ = ["create_app", "start_in_thread", "is_running", "Store"]
@@ -739,12 +740,14 @@ def start_in_thread(port: int = DEFAULT_PORT, store: Store | None = None) -> str
         claim_port(port, "s3_ext")
         config = uvicorn.Config(
             identify(create_app(store), "s3_ext"),
-            host="0.0.0.0",  # nginx reaches it from its container
+            host="127.0.0.1",  # nginx reaches it from its container: see listen
             port=port,
             log_level="warning",
         )
         server = uvicorn.Server(config)
-        threading.Thread(target=server.run, daemon=True).start()
+        threading.Thread(
+            target=server.run, kwargs={"sockets": listen.sockets(port)}, daemon=True
+        ).start()
         _servers[port] = server
     deadline = time.time() + 10
     while time.time() < deadline:
