@@ -785,6 +785,7 @@ def train_one(conn, row: dict) -> None:
 
     spec = json.loads(row["spec"])
     started = time.time()
+    from psycopg import sql
     from psycopg.rows import tuple_row
 
     # Read the training data logged in as the user who created the model, in the
@@ -795,8 +796,10 @@ def train_one(conn, row: dict) -> None:
         owner.cursor(row_factory=tuple_row) as cur,
     ):
         if row["owner"] != row["login"]:
-            cur.execute(f"SET ROLE {_q(row['owner'])}")
-        cur.execute(f"SELECT * FROM ({row['query']}) AS _oblako_ml")
+            cur.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(row["owner"])))
+        # the model's own SELECT, run with its creator's privileges (above)
+        users_select = sql.SQL(row["query"])
+        cur.execute(sql.SQL("SELECT * FROM ({}) AS _oblako_ml").format(users_select))
         columns = [d.name for d in cur.description]
         data = cur.fetchall()
     ti = columns.index(row["target"])
