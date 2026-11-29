@@ -35,17 +35,20 @@ async def lifespan(app: FastAPI):
     yield
 
 
+# The Vite and React dev servers call the API from these origins.
+DEV_ORIGINS = frozenset({"http://localhost:3000", "http://localhost:5173"})
+
 app = FastAPI(title="oblako", version="0.7.8", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "http://localhost:5173"],
+    allow_origins=list(DEV_ORIGINS),
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 # The dashboard has no login and runs code, so only requests for a local name reach it.
-# A Host check stops DNS rebinding; an Origin check stops other sites posting to it.
+# A Host check stops DNS rebinding; Origin and Sec-Fetch-Site checks stop other pages.
 LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
@@ -57,20 +60,42 @@ def allowed_hosts() -> frozenset[str]:
 
 
 def _hostname(value: str) -> str:
-    """Return the host name in a Host header or an origin, without port or brackets."""
-    return (urlsplit(value if "//" in value else f"//{value}").hostname or "").lower()
+    """Return the host name in a Host header, without port or brackets; "" if malformed."""
+    try:
+        return (urlsplit(f"//{value}").hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def _origin_allowed(origin: str, host: str) -> bool:
+    """Return whether a page at ``origin`` may change state: the dashboard's own page or a dev server."""
+    return origin in DEV_ORIGINS or origin.lower() in (
+        f"http://{host}",
+        f"https://{host}",
+    )
 
 
 @app.middleware("http")
 async def guard_requests(
     request: Request, call_next: Callable[[Request], Awaitable[Response]]
 ) -> Response:
-    """Refuse requests for a foreign Host, and state changes sent by a foreign page."""
-    hosts = allowed_hosts()
-    if _hostname(request.headers.get("host", "")) not in hosts:
+    """Refuse requests for a foreign Host, and requests a page on another site sent."""
+    host = request.headers.get("host", "").lower()
+    if _hostname(host) not in allowed_hosts():
         return PlainTextResponse("Host not allowed", status_code=400)
+    # Browsers mark requests from other sites; only following a link to the dashboard is fine.
+    fetch_site = request.headers.get("sec-fetch-site")
+    if (
+        fetch_site == "cross-site"
+        and request.headers.get("sec-fetch-mode") != "navigate"
+    ):
+        return PlainTextResponse("Cross-site request refused", status_code=403)
     origin = request.headers.get("origin")
-    if request.method not in SAFE_METHODS and origin and _hostname(origin) not in hosts:
+    if (
+        request.method not in SAFE_METHODS
+        and origin
+        and not _origin_allowed(origin, host)
+    ):
         return PlainTextResponse("Origin not allowed", status_code=403)
     return await call_next(request)
 
