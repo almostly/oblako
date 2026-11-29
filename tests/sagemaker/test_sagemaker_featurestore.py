@@ -710,3 +710,20 @@ def test_athena_point_in_time_query_over_the_offline_store(clients, offline_stor
     # Athena renders timestamps to the millisecond; api_invocation_time is whole seconds
     assert re.fullmatch(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}", times[0])
     assert times[1].endswith(".000")
+
+
+def test_featurestore_matches_answers_recorded_on_sagemaker(clients):
+    """Every case answers as SageMaker did (featurestore_parity_aws.json)."""
+    import json
+
+    from tests.sagemaker.featurestore_parity import RECORDED, run_cases
+
+    recorded = json.loads(RECORDED.read_text())
+    answers = run_cases(*clients, wait_seconds=0.1)
+    assert answers.keys() == recorded.keys()
+    differ = {
+        case: {"sagemaker": recorded[case], "oblako": answers[case]}
+        for case in recorded
+        if answers[case] != recorded[case]
+    }
+    assert not differ, json.dumps(differ, indent=1)
