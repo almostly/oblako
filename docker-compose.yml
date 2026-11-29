@@ -121,7 +121,7 @@ services:
 
   # Control plane (Redshift clusters, RDS/Aurora instances+clusters) via moto.
   moto:
-    image: motoserver/moto:5.2.6  # keep in step with oblako/services/moto.py
+    image: motoserver/moto@sha256:344e076f31ad1f5ff1ec4492f741e7d42911d1c7a1ef9b1590f56c340b968513  # 5.2.6, as MOTO_IMAGE in oblako/services/moto.py
     ports:
       - "127.0.0.1:5500:5000"
     environment:
