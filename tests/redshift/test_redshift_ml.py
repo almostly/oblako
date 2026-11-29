@@ -316,3 +316,43 @@ def test_data_api_create_model(cur):
     assert executor.describe(stmt)["Status"] == "FINISHED"
     wait_for_model(cur, "api_model")
     assert _one(cur, "SELECT predict_api(720, 80)") == 1.0
+
+
+def test_users_queue_models_only_through_create_model(cur):
+    # the agent trains as each model's owner: a user can't queue SQL for it to run
+    if _one(cur, "SELECT count(*) FROM pg_roles WHERE rolname = 'ml_analyst'"):
+        cur.execute("DROP OWNED BY ml_analyst CASCADE")
+        cur.execute("DROP USER ml_analyst")
+    cur.execute("CREATE USER ml_analyst PASSWORD 'Analyst1'")
+    cur.execute("GRANT SELECT ON ml_apps TO ml_analyst")
+    cur.execute("GRANT CREATE ON SCHEMA public TO ml_analyst")
+    conn = psycopg2.connect(**{**PG, "user": "ml_analyst", "password": "Analyst1"})
+    conn.autocommit = True
+    analyst = conn.cursor()
+    try:
+        with pytest.raises(psycopg2.Error, match="permission denied"):
+            analyst.execute(
+                "INSERT INTO pg_oblako.models (schema_name, model_name, owner, "
+                "function_name, target, query, features, spec, model_state, version) "
+                "VALUES ('public', 'x', 'oblako', 'f', 't', 'SELECT 1', '[]', '{}', "
+                "'TRAINING', 'v')"
+            )
+        _create(
+            analyst,
+            "analyst_model",
+            "CREATE MODEL analyst_model FROM (SELECT score, income, approved "
+            "FROM ml_apps) TARGET approved FUNCTION predict_analyst IAM_ROLE default "
+            "MODEL_TYPE LINEAR_LEARNER",
+        )
+        assert (
+            _one(
+                cur,
+                "SELECT owner FROM pg_oblako.models WHERE model_name = 'analyst_model'",
+            )
+            == "ml_analyst"
+        )
+        analyst.execute("DROP MODEL analyst_model")
+    finally:
+        conn.close()
+        cur.execute("DROP OWNED BY ml_analyst CASCADE")
+        cur.execute("DROP USER ml_analyst")

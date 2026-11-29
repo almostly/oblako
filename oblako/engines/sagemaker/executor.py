@@ -34,6 +34,22 @@ import urllib.request
 import uuid
 from oblako.services.backends import publish
 
+# SageMaker's ChannelName pattern; "." and ".." match it but name no folder of their own
+_CHANNEL_NAME = re.compile(r"[A-Za-z0-9.\-_]{1,64}")
+
+
+def check_channel_names(input_data_config: list[dict]) -> None:
+    """Raise ValueError for a ChannelName that isn't SageMaker's, or isn't one folder."""
+    for channel in input_data_config:
+        cname = channel.get("ChannelName", "")
+        if not _CHANNEL_NAME.fullmatch(cname) or cname in (".", ".."):
+            raise ValueError(
+                f"Value '{cname}' at 'inputDataConfig.channelName' failed to satisfy "
+                "constraint: Member must satisfy regular expression pattern: "
+                "[A-Za-z0-9\\.\\-_]+"
+            )
+
+
 _ACCOUNT = "000000000000"
 _REGION = os.environ.get("AWS_DEFAULT_REGION", "us-east-1")
 
@@ -121,6 +137,7 @@ class SageMakerExecutor:
     def create_training_job(self, req: dict) -> str:
         """Register a training job and run it in the background; return its ARN."""
         name = req["TrainingJobName"]
+        check_channel_names(req.get("InputDataConfig", []))
         arn = f"arn:aws:sagemaker:{_REGION}:{_ACCOUNT}:training-job/{name}"
         job = {
             "TrainingJobName": name,
@@ -218,6 +235,7 @@ class SageMakerExecutor:
         self, s3, input_data_config: list[dict], work: str
     ) -> dict[str, str]:
         """Download every input channel's S3 prefix into a per-channel local dir."""
+        check_channel_names(input_data_config)
         channels: dict[str, str] = {}
         for channel in input_data_config:
             cname = channel["ChannelName"]
@@ -961,6 +979,8 @@ class SageMakerExecutor:
     def create_hyper_parameter_tuning_job(self, req: dict) -> str:
         """Register a tuning job and run the search in the background; return ARN."""
         name = req["HyperParameterTuningJobName"]
+        tdef = req.get("TrainingJobDefinition") or {}
+        check_channel_names(tdef.get("InputDataConfig", []))
         arn = (
             f"arn:aws:sagemaker:{_REGION}:{_ACCOUNT}:hyper-parameter-tuning-job/{name}"
         )

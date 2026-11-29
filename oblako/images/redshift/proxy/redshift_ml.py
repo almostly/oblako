@@ -399,11 +399,12 @@ def udf_sql(
     arg_types = ", ".join(["float8"] * n_features)
     header = f"""
 import json, math
-key = "rsml_{version}"
+key = {json.dumps("rsml_" + version)}
 if key not in GD:
-    rv = plpy.execute("SELECT model FROM pg_oblako.models WHERE version = '{version}'")
+    plan = plpy.prepare("SELECT model FROM pg_oblako.models WHERE version = $1", ["text"])
+    rv = plpy.execute(plan, [{json.dumps(version)}])
     if not rv:
-        plpy.error("Redshift ML model for {function} not found (dropped?)")
+        plpy.error({json.dumps(f"Redshift ML model for {function} not found (dropped?)")})
     GD[key] = json.loads(rv[0]["model"])
 m = GD[key]
 x = [float("nan") if v is None else float(v) for v in args]
@@ -575,11 +576,9 @@ def create_model(plpy, stmt: str) -> None:
     if n_rows == 0:
         plpy.error("the training query returned no rows")
 
+    # record_model stamps the owner and version: users can't insert rows directly
     plan = plpy.prepare(
-        "INSERT INTO pg_oblako.models (schema_name, model_name, owner, function_name, "
-        "target, query, features, spec, model_state, version, training_job_name) "
-        "VALUES ($1, $2, current_user, $3, $4, $5, $6, $7, $8, $9, $10)",
-        ["text"] * 10,
+        "SELECT pg_oblako.record_model($1, $2, $3, $4, $5, $6, $7, $8)", ["text"] * 8
     )
     stamp = time.strftime("%Y%m%d%H%M%S")
     plan.execute(
@@ -591,8 +590,6 @@ def create_model(plpy, stmt: str) -> None:
             spec["select"],
             json.dumps(features),
             json.dumps(spec),
-            TRAINING,
-            uuid.uuid4().hex,
             f"redshiftml-{stamp}-{(spec['model_type'] or 'automl').lower()}",
         ]
     )
@@ -776,7 +773,12 @@ def train_one(conn, row: dict) -> None:
     started = time.time()
     from psycopg.rows import tuple_row
 
-    with conn.cursor(row_factory=tuple_row) as cur:
+    # Read the training data logged in as the model's owner, so the query has
+    # their privileges only; the agent's own session is a superuser's.
+    with (
+        _connect(conn.info.dbname, user=row["owner"]) as owner,
+        owner.cursor(row_factory=tuple_row) as cur,
+    ):
         cur.execute(f"SELECT * FROM ({row['query']}) AS _oblako_ml")
         columns = [d.name for d in cur.description]
         data = cur.fetchall()
@@ -881,8 +883,8 @@ def train_one(conn, row: dict) -> None:
     conn.commit()
 
 
-def _connect(dbname: str):
-    """Connect to the engine's database over its Unix socket."""
+def _connect(dbname: str, user: str | None = None):
+    """Connect to the engine's database over its Unix socket, as ``user`` or the superuser."""
     import psycopg
     from psycopg.rows import DictRow, dict_row
 
@@ -890,7 +892,7 @@ def _connect(dbname: str):
     return psycopg.Connection[DictRow].connect(
         host=os.environ.get("OBLAKO_PG_SOCKET_DIR", "/var/run/postgresql"),
         port=int(os.environ.get("OBLAKO_PG_PORT", "5433")),
-        user=os.environ.get("POSTGRES_USER", "postgres"),
+        user=user or os.environ.get("POSTGRES_USER", "postgres"),
         dbname=dbname,
         row_factory=dict_row,
     )

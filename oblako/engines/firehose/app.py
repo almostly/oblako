@@ -717,16 +717,25 @@ def _jdbc_to_dsn(jdbc_url: str, username: str, password: str) -> str:
     return f"postgresql://{username}:{password}@{hostport}/{database}"
 
 
+def _literal(text: str) -> str:
+    """Return ``text`` as a SQL string literal."""
+    return "'" + text.replace("'", "''") + "'"
+
+
 def copy_statement(conf: dict, bucket: str, key: str) -> str:
-    """Return the COPY statement Firehose issues for one staged object."""
+    """Return the COPY statement Firehose issues for one staged object.
+
+    The table, columns and options are SQL the stream's owner wrote, as on AWS;
+    the object's location and the role are values, so they are quoted.
+    """
     command = conf["CopyCommand"]
     columns = command.get("DataTableColumns")
     target = command["DataTableName"] + (f" ({columns})" if columns else "")
     role = conf.get("RoleARN", "")
     options = command.get("CopyOptions", "")
     return (
-        f"COPY {target} FROM 's3://{bucket}/{key}' "
-        f"CREDENTIALS 'aws_iam_role={role}' {options}"
+        f"COPY {target} FROM {_literal(f's3://{bucket}/{key}')} "
+        f"CREDENTIALS {_literal(f'aws_iam_role={role}')} {options}"
     ).strip()
 
 

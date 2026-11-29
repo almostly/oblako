@@ -27,6 +27,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import secrets
 import shutil
 import socket
@@ -142,8 +143,24 @@ def arn(name: str) -> str:
     return f"arn:aws:airflow:{config.region()}:{config.account_id()}:environment/{name}"
 
 
+# MWAA's environment name pattern: it can't name a path outside HOME
+_NAME = re.compile(r"[a-zA-Z][0-9a-zA-Z\-_]{0,79}")
+
+
+def check_name(name: str) -> None:
+    """Raise a ValidationException for a name MWAA would refuse."""
+    if not _NAME.fullmatch(name):
+        raise MwaaError(
+            "ValidationException",
+            f"1 validation error detected: Value '{name}' at 'name' failed to satisfy "
+            "constraint: Member must satisfy regular expression pattern: "
+            "^[a-zA-Z][0-9a-zA-Z-_]*$",
+        )
+
+
 def files_dir(name: str) -> Path:
     """Return the host folder that holds an environment's synced files."""
+    check_name(name)  # a record from before names were checked can't reach outside HOME
     return HOME / name
 
 
@@ -565,6 +582,7 @@ def _in_background(name: str, work, done_status: str = "AVAILABLE") -> None:
 
 def create(name: str, req: dict) -> dict:
     """Record a new environment and start its containers in the background."""
+    check_name(name)
     version = req.get("AirflowVersion") or DEFAULT_AIRFLOW_VERSION
     if version not in AIRFLOW_VERSIONS:
         raise MwaaError(

@@ -98,3 +98,32 @@ def test_rest_api_responses_drop_null_fields():
 def test_not_found_message_matches_aws(client):
     resp = client.get("/environments/nope")
     assert resp.json()["message"] == "Environment nope not found."
+
+
+@pytest.mark.parametrize("name", ["-etl", "etl.prod", "x" * 81])
+def test_create_refuses_a_name_mwaa_would(client, name):
+    """A name outside MWAA's pattern is refused and never recorded."""
+    resp = _put(
+        client,
+        name,
+        SourceBucketArn="arn:aws:s3:::dags",
+        DagS3Path="dags",
+        ExecutionRoleArn="arn:aws:iam::123456789012:role/mwaa",
+    )
+    assert resp.status_code == 400
+    assert resp.headers["x-amzn-errortype"] == "ValidationException"
+    assert envs.load() == {}
+
+
+@pytest.mark.parametrize("name", [".", "..", "a/b", "/etc"])
+def test_files_dir_refuses_a_name_outside_home(name):
+    """A record from before names were checked can't point a delete outside HOME."""
+    with pytest.raises(envs.MwaaError):
+        envs.files_dir(name)
+
+
+def test_create_refuses_dot_dot(client):
+    """ ".." (which clients normalize away, but a raw request can send) is never recorded."""
+    with pytest.raises(envs.MwaaError, match="pattern"):
+        envs.create("..", {})
+    assert envs.load() == {}

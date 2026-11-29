@@ -41,10 +41,25 @@ CREATE TABLE IF NOT EXISTS pg_oblako.models (
 );
 
 -- The functions below run as the caller, so the training query is checked
--- against the caller's own privileges; users record and drop models, and only
--- the agent (superuser) updates them.
+-- against the caller's own privileges. Users read and drop models; they record
+-- one only through pg_oblako.record_model, which stamps the owner and version
+-- itself, and the agent trains each model logged in as its owner. Only the agent
+-- (superuser) updates them.
 GRANT USAGE ON SCHEMA pg_oblako TO PUBLIC;
-GRANT SELECT, INSERT, DELETE ON pg_oblako.models TO PUBLIC;
+GRANT SELECT, DELETE ON pg_oblako.models TO PUBLIC;
+REVOKE INSERT, UPDATE ON pg_oblako.models FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION pg_oblako.record_model(
+    p_schema text, p_name text, p_function text, p_target text, p_query text,
+    p_features text, p_spec text, p_job text)
+RETURNS void
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog AS $$
+INSERT INTO pg_oblako.models (schema_name, model_name, owner, function_name,
+    target, query, features, spec, model_state, version, training_job_name)
+VALUES (p_schema, p_name, session_user, p_function, p_target, p_query,
+    p_features, p_spec, 'TRAINING', md5(random()::text || clock_timestamp()::text),
+    p_job);
+$$;
 
 -- The functions and svv_ml_model_info are Redshift's built-ins, so they go to
 -- pg_catalog (see 99_system_catalog.sql). The agent re-runs this file on every
