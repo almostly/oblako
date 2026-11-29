@@ -102,7 +102,7 @@ export default function App() {
               items: regions.map(r => ({ id: r, text: r })),
               onItemClick: ({ detail }) => changeRegion(detail.id),
             },
-            { type: 'button', text: 'v0.7.6' },
+            { type: 'button', text: 'v0.7.7' },
           ]}
         />
       </div>

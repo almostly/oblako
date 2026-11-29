@@ -11,6 +11,15 @@ versioned entries below.
 
 ## Unreleased
 
+## v0.7.7 (2026-11-29)
+
+oblako's PostgreSQL presents one certificate per machine, so clients verify it with
+`sslmode=verify-full`, as they verify RDS with its CA bundle.
+
+### Changed
+
+- **RDS**: every PostgreSQL container, for `oblako up rds` and the DB instances and read replicas created through the RDS API, presents this machine's certificate, `~/.oblako/rds/tls/server.crt`. It names `localhost`, `127.0.0.1` and `*.<region>.rds.localhost`, so `sslmode=verify-full` with `sslrootcert` pointed at that file verifies the server at every endpoint. It is made once, again when a region in use is missing from it, and under a file lock. Containers started before this release keep their old certificate until `oblako down rds` and `oblako up rds` recreate them. `docker compose up rds` and the Kubernetes backend keep a certificate made in the container, where `sslmode=require` works
+
 ## v0.7.6 (2026-11-29)
 
 oblako's PostgreSQL accepts TLS, as RDS does, so Feast and psycopg connect with
