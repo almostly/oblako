@@ -11,9 +11,10 @@ import urllib.request
 from .base import Service, PortMapping
 
 
-# A fixed release: moto gets the Docker socket, so a moved tag would run new code
-# with control of the host's containers. Bump it on purpose.
-MOTO_IMAGE = "motoserver/moto:5.2.6"
+# moto 5.2.6 by digest (amd64 and arm64): moto gets the Docker socket, so a moved
+# or replaced tag would run new code with control of the host's containers. Bump
+# it on purpose, here and in docker-compose.yml.
+MOTO_IMAGE = "motoserver/moto@sha256:344e076f31ad1f5ff1ec4492f741e7d42911d1c7a1ef9b1590f56c340b968513"
 
 
 class MotoService(Service):

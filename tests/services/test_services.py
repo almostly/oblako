@@ -1,9 +1,11 @@
 """Unit tests for the services layer (mocked Docker client)."""
 
+from pathlib import Path
 from unittest.mock import MagicMock
 
 from oblako.services.base import Service, PortMapping, ServiceStatus
 from oblako import ports
+from oblako.services.moto import MOTO_IMAGE
 
 
 def test_service_container_name():
@@ -231,7 +233,8 @@ def test_moto_service_defaults():
 
     svc = MotoService(host_port=5577)
     assert svc.name == "moto"
-    assert svc.image == "motoserver/moto:5.2.6"
+    assert svc.image == MOTO_IMAGE
+    assert "@sha256:" in MOTO_IMAGE  # a digest: a moved tag cannot change it
     assert svc.endpoint_url == "http://localhost:5577"
     assert svc._port_bindings() == {"5000/tcp": 5577}
 
@@ -315,3 +318,13 @@ def test_bedrock_uses_an_ollama_already_on_the_port(monkeypatch, capsys):
     svc.backend.run.assert_not_called()
     assert "using the Ollama already running" in capsys.readouterr().out
     assert svc.status().value == "running"
+
+
+def test_compose_runs_the_moto_image_the_service_runs():
+    """docker compose and `oblako up` start the same moto build."""
+    import yaml
+
+    compose = yaml.safe_load(
+        (Path(__file__).parents[2] / "docker-compose.yml").read_text()
+    )
+    assert compose["services"]["moto"]["image"] == MOTO_IMAGE
