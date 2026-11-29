@@ -709,7 +709,7 @@ def _docker_backend_for(runtime: str) -> DockerBackend:
     return DockerBackend(base_url=_socket_for(runtime))
 
 
-def docker_client():
+def docker_client(timeout: int | None = None):
     """Return a docker-py client for the configured Docker-API backend.
 
     The per-task compute paths (Lambda exec, Glue jobs, SageMaker local, EC2
@@ -724,7 +724,10 @@ def docker_client():
 
     choice = (os.environ.get("OBLAKO_CONTAINER_BACKEND") or "docker").lower()
     socket = _socket_for(choice) if choice in ("podman", "colima") else None
-    return docker.DockerClient(base_url=socket) if socket else docker.from_env()
+    options = {} if timeout is None else {"timeout": timeout}
+    if socket:
+        return docker.DockerClient(base_url=socket, **options)
+    return docker.from_env(**options)
 
 
 def get_backend() -> ContainerBackend:

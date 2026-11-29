@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import urllib.request
 
 __all__ = ["BedrockAgentCoreApp", "run", "invoke", "is_running"]
@@ -83,8 +84,10 @@ def invoke(payload: dict, port: int = DEFAULT_PORT, timeout: float = 120.0) -> d
         return {"raw": body}
 
 
-def run(entrypoint: str, port: int = DEFAULT_PORT, host: str = "127.0.0.1") -> None:
+def run(entrypoint: str, port: int = DEFAULT_PORT, host: str | None = None) -> None:
     """Load an agent file and serve it (blocks).
+
+    It listens on ``host``, else the first ``OBLAKO_BIND_ADDRESS``, else 127.0.0.1.
 
     The file must define a module-level ``BedrockAgentCoreApp`` instance.
     """
@@ -106,4 +109,5 @@ def run(entrypoint: str, port: int = DEFAULT_PORT, host: str = "127.0.0.1") -> N
     print(
         f"Serving AgentCore agent on http://localhost:{port}  (POST /invocations, GET /ping)"
     )
-    app.run(port=port, host=host)
+    chosen = os.environ.get("OBLAKO_BIND_ADDRESS", "").split(",")[0].strip()
+    app.run(port=port, host=host or chosen or "127.0.0.1")

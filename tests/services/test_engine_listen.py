@@ -12,47 +12,106 @@ ROOT = Path(__file__).resolve().parents[2] / "oblako"
 
 
 def _no_docker(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Make docker.from_env fail, as on a machine without a running engine."""
-    import docker
-    import docker.errors
+    """Make the engine client fail, as on a machine without a running engine."""
+    from oblako.services import backends
 
-    def refuse() -> None:
-        raise docker.errors.DockerException("no engine")
+    def refuse(timeout: int | None = None) -> None:
+        raise RuntimeError("no engine")
 
-    monkeypatch.setattr(docker, "from_env", refuse)
+    monkeypatch.delenv("OBLAKO_BIND_ADDRESS", raising=False)
+    monkeypatch.delenv("OBLAKO_CONTAINER_BACKEND", raising=False)
+    monkeypatch.setattr(backends, "docker_client", refuse)
+
+
+def _free_port() -> int:
+    """Return a port nothing listens on."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
 
 
 def test_without_docker_engines_listen_on_loopback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """No docker engine means no containers to serve, so loopback is enough."""
-    monkeypatch.delenv("OBLAKO_BIND_ADDRESS", raising=False)
+    """No engine means no containers to serve, so loopback is enough."""
     _no_docker(monkeypatch)
-    assert listen.addresses() == ["127.0.0.1", "::1"]
+    assert listen.addresses() == (["127.0.0.1", "::1"], {"::1"})
 
 
-def test_bind_address_override(monkeypatch: pytest.MonkeyPatch) -> None:
-    """OBLAKO_BIND_ADDRESS opens engines to the network on purpose."""
+def test_apple_container_adds_its_vmnet_gateway(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Apple's containers reach the host on the vmnet gateway, which may not be up yet."""
+    _no_docker(monkeypatch)
+    monkeypatch.setenv("OBLAKO_CONTAINER_BACKEND", "apple")
+    wanted, optional = listen.addresses()
+    assert wanted == ["127.0.0.1", "192.168.64.1", "::1"]
+    assert optional == {"192.168.64.1", "::1"}
+
+
+def test_bind_address_override_keeps_loopback(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An override adds loopback, since oblako calls its engines on localhost."""
+    _no_docker(monkeypatch)
+    monkeypatch.setenv("OBLAKO_BIND_ADDRESS", "10.0.0.5")
+    assert listen.addresses() == (["127.0.0.1", "10.0.0.5", "::1"], {"::1"})
+
+
+def test_wildcard_override_is_used_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """0.0.0.0 already covers loopback, and binding both would clash."""
+    _no_docker(monkeypatch)
     monkeypatch.setenv("OBLAKO_BIND_ADDRESS", "0.0.0.0")
-    assert listen.addresses() == ["0.0.0.0"]
+    assert listen.addresses() == (["0.0.0.0"], set())
 
 
-def test_sockets_bind_each_address(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Every address gets its own socket on the same port."""
-    monkeypatch.delenv("OBLAKO_BIND_ADDRESS", raising=False)
+def test_empty_override_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An override that names no address fails at once, not with a startup timeout."""
     _no_docker(monkeypatch)
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
+    monkeypatch.setenv("OBLAKO_BIND_ADDRESS", " , ")
+    with pytest.raises(ValueError, match="names no address"):
+        listen.addresses()
+
+
+def test_sockets_listen_on_each_address(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every address gets its own listening socket on the same port."""
+    _no_docker(monkeypatch)
+    port = _free_port()
     bound = listen.sockets(port)
     try:
         names = {s.getsockname()[0] for s in bound}
         assert "127.0.0.1" in names
         assert names <= {"127.0.0.1", "::1"}
         assert all(s.getsockname()[1] == port for s in bound)
+        with socket.create_connection(("127.0.0.1", port), timeout=1):
+            pass  # accepted by the backlog: the socket is listening
     finally:
         for s in bound:
             s.close()
+
+
+def test_unbindable_optional_address_is_skipped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A gateway that isn't up doesn't stop the engine from serving loopback."""
+    _no_docker(monkeypatch)
+    monkeypatch.setattr(
+        listen, "addresses", lambda: (["127.0.0.1", "192.0.2.1"], {"192.0.2.1"})
+    )
+    bound = listen.sockets(_free_port())
+    try:
+        assert [s.getsockname()[0] for s in bound] == ["127.0.0.1"]
+    finally:
+        for s in bound:
+            s.close()
+
+
+def test_unbindable_required_address_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An address the user asked for that can't be bound is an error."""
+    _no_docker(monkeypatch)
+    monkeypatch.setattr(
+        listen, "addresses", lambda: (["127.0.0.1", "192.0.2.1"], set())
+    )
+    with pytest.raises(OSError):
+        listen.sockets(_free_port())
 
 
 WILDCARDS = ("0.0.0.0", "::")

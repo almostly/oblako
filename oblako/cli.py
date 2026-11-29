@@ -222,41 +222,38 @@ def cmd_notebook(args):
 # -----------------------------------------------------------------------------------------------
 def cmd_redshift_data(args):
     """Run the Redshift Data API server (boto3 'redshift-data' endpoint)."""
-    import uvicorn
-
     port = args.port or ports.REDSHIFT_DATA
     print(f"Starting Redshift Data API on http://localhost:{port}")
     print("  point boto3 at it: boto3.client('redshift-data', endpoint_url=...)")
+    from oblako.engines import listen
     from oblako.engines.identity import identify
     from oblako.engines.redshift_data.app import app
 
-    uvicorn.run(identify(app, "redshift_data"), host="127.0.0.1", port=port)
+    listen.serve(identify(app, "redshift_data"), port)
 
 
 def cmd_bedrock_runtime(args):
     """Run the Bedrock Runtime server (boto3 'bedrock-runtime' endpoint -> Ollama)."""
-    import uvicorn
-
     port = args.port or ports.BEDROCK_RUNTIME
     print(f"Starting Bedrock Runtime on http://localhost:{port}")
     print("  point boto3 at it: boto3.client('bedrock-runtime', endpoint_url=...)")
     from oblako.engines.bedrock_runtime.app import app
+    from oblako.engines import listen
     from oblako.engines.identity import identify
 
-    uvicorn.run(identify(app, "bedrock_runtime"), host="127.0.0.1", port=port)
+    listen.serve(identify(app, "bedrock_runtime"), port)
 
 
 def cmd_rds_data(args):
     """Run the RDS Data API server (boto3 'rds-data' endpoint -> RDS engine)."""
-    import uvicorn
-
     port = args.port or ports.RDS_DATA
     print(f"Starting RDS Data API on http://localhost:{port}")
     print("  point boto3 at it: boto3.client('rds-data', endpoint_url=...)")
+    from oblako.engines import listen
     from oblako.engines.identity import identify
     from oblako.engines.rds_data.app import app
 
-    uvicorn.run(identify(app, "rds_data"), host="127.0.0.1", port=port)
+    listen.serve(identify(app, "rds_data"), port)
 
 
 # CloudFormation
@@ -266,8 +263,6 @@ def cmd_cloudformation(args):
     Long-lived so `aws cloudformation deploy` / `sam deploy` can target it:
         export AWS_ENDPOINT_URL_CLOUDFORMATION=http://localhost:8017
     """
-    import uvicorn
-
     port = args.port or ports.CLOUDFORMATION
     print(f"Starting CloudFormation on http://localhost:{port}")
     print("point the AWS CLI / SAM at it:")
@@ -276,9 +271,10 @@ def cmd_cloudformation(args):
         "supported resources: S3::Bucket, DynamoDB::Table, Redshift::Cluster, RDS::DBInstance"
     )
     from oblako.engines.cloudformation.app import app
+    from oblako.engines import listen
     from oblako.engines.identity import identify
 
-    uvicorn.run(identify(app, "cloudformation"), host="127.0.0.1", port=port)
+    listen.serve(identify(app, "cloudformation"), port)
 
 
 # -----------------------------------------------------------------------------------------------
