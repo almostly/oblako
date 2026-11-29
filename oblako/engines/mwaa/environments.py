@@ -678,7 +678,10 @@ def delete(name: str) -> None:
         client.networks.get(_network_name(name)).remove()
     with contextlib.suppress(NotFound):
         client.volumes.get(f"oblako-mwaa-{name}-db").remove(force=True)
-    shutil.rmtree(files_dir(name), ignore_errors=True)
+    if _NAME.fullmatch(
+        name
+    ):  # a record from before names were checked has no folder to trust
+        shutil.rmtree(files_dir(name), ignore_errors=True)
     _drop(name)
 
 

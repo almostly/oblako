@@ -576,9 +576,11 @@ def create_model(plpy, stmt: str) -> None:
     if n_rows == 0:
         plpy.error("the training query returned no rows")
 
-    # record_model stamps the owner and version: users can't insert rows directly
+    # record_model checks the role and functions and stamps the version: users
+    # can't insert rows directly
     plan = plpy.prepare(
-        "SELECT pg_oblako.record_model($1, $2, $3, $4, $5, $6, $7, $8)", ["text"] * 8
+        "SELECT pg_oblako.record_model(current_user, $1, $2, $3, $4, $5, $6, $7, $8)",
+        ["text"] * 8,
     )
     stamp = time.strftime("%Y%m%d%H%M%S")
     plan.execute(
@@ -614,10 +616,7 @@ def drop_model(plpy, qualified: str, if_exists: bool) -> None:
             return
         plpy.error(f'Model "{schema}.{name}" does not exist')
     _drop_functions(row, plpy.execute)
-    plan = plpy.prepare(
-        "DELETE FROM pg_oblako.models WHERE schema_name = $1 AND model_name = $2",
-        ["text", "text"],
-    )
+    plan = plpy.prepare("SELECT pg_oblako.forget_model($1, $2)", ["text", "text"])
     plan.execute([schema, name])
 
 
@@ -765,6 +764,21 @@ def _ensure_train_image(client) -> str:
     return tag
 
 
+def _check_function_free(cur, schema: str, name: str, version: str) -> None:
+    """Raise unless no function ``schema.name`` exists but this model version's own.
+
+    The agent creates prediction functions as superuser, so it must never replace
+    a function someone else wrote; a restart may find the model's own from before.
+    """
+    taken = cur.execute(
+        "SELECT count(*) AS n FROM pg_proc WHERE pronamespace = %s::regnamespace "
+        "AND proname = %s AND position(%s in prosrc) = 0",
+        (schema, name, f'"rsml_{version}"'),
+    ).fetchone()["n"]
+    if taken:
+        raise RuntimeError(f'function "{schema}.{name}" already exists')
+
+
 def train_one(conn, row: dict) -> None:
     """Train one queued model and publish its prediction function(s)."""
     import docker
@@ -773,12 +787,15 @@ def train_one(conn, row: dict) -> None:
     started = time.time()
     from psycopg.rows import tuple_row
 
-    # Read the training data logged in as the model's owner, so the query has
-    # their privileges only; the agent's own session is a superuser's.
+    # Read the training data logged in as the user who created the model, in the
+    # role they had, so the query has their privileges only; the agent's own
+    # session is a superuser's. Resetting the role only returns to that login.
     with (
-        _connect(conn.info.dbname, user=row["owner"]) as owner,
+        _connect(conn.info.dbname, user=row["login"]) as owner,
         owner.cursor(row_factory=tuple_row) as cur,
     ):
+        if row["owner"] != row["login"]:
+            cur.execute(f"SET ROLE {_q(row['owner'])}")
         cur.execute(f"SELECT * FROM ({row['query']}) AS _oblako_ml")
         columns = [d.name for d in cur.description]
         data = cur.fetchall()
@@ -858,6 +875,8 @@ def train_one(conn, row: dict) -> None:
         if spec["auto"] and classify:  # Autopilot classification: label probabilities
             fns.append((True, "super" if super_type else "jsonb"))
         for probabilities, returns in fns:
+            name = row["function_name"] + ("_probabilities" if probabilities else "")
+            _check_function_free(cur, row["schema_name"], name, row["version"])
             cur.execute(
                 udf_sql(
                     row["schema_name"],
@@ -870,7 +889,6 @@ def train_one(conn, row: dict) -> None:
                     returns,
                 )
             )
-            name = row["function_name"] + ("_probabilities" if probabilities else "")
             cur.execute(
                 f"ALTER FUNCTION {_q(row['schema_name'])}.{_q(name)}"
                 f"({', '.join(['float8'] * n)}) OWNER TO {_q(row['owner'])}"
@@ -928,7 +946,7 @@ def _claim(dbname: str) -> list[dict]:
             return []
         rows = conn.execute(
             "UPDATE pg_oblako.models SET claimed_at = now() "
-            "WHERE model_state = %s AND claimed_at IS NULL RETURNING *",
+            "WHERE model_state = %s AND claimed_at IS NULL AND recorded RETURNING *",
             (TRAINING,),
         ).fetchall()
         conn.commit()

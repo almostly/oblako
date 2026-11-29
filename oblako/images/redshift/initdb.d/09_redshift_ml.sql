@@ -41,24 +41,82 @@ CREATE TABLE IF NOT EXISTS pg_oblako.models (
 );
 
 -- The functions below run as the caller, so the training query is checked
--- against the caller's own privileges. Users read and drop models; they record
--- one only through pg_oblako.record_model, which stamps the owner and version
--- itself, and the agent trains each model logged in as its owner. Only the agent
--- (superuser) updates them.
+-- against the caller's own privileges. Users read models; they record and forget
+-- one only through pg_oblako.record_model and pg_oblako.forget_model, which check
+-- who is asking. The agent trains only rows record_model wrote, logged in as the
+-- user who created the model, in the role they had. Only the agent (superuser)
+-- updates rows.
 GRANT USAGE ON SCHEMA pg_oblako TO PUBLIC;
-GRANT SELECT, DELETE ON pg_oblako.models TO PUBLIC;
-REVOKE INSERT, UPDATE ON pg_oblako.models FROM PUBLIC;
+GRANT SELECT ON pg_oblako.models TO PUBLIC;
+REVOKE INSERT, UPDATE, DELETE ON pg_oblako.models FROM PUBLIC;
+ALTER TABLE pg_oblako.models ADD COLUMN IF NOT EXISTS login text;
+ALTER TABLE pg_oblako.models
+    ADD COLUMN IF NOT EXISTS recorded boolean NOT NULL DEFAULT false;
+-- Anyone could insert a row before record_model existed, so such a row never trains.
+UPDATE pg_oblako.models
+SET model_state = 'FAILED',
+    failure_reason = 'queued before oblako checked who created models; '
+                     'run CREATE MODEL again'
+WHERE model_state = 'TRAINING' AND NOT recorded;
 
+DROP FUNCTION IF EXISTS pg_oblako.record_model(text, text, text, text, text, text,
+    text, text);
+
+-- Queue a model for p_role, a role the caller can SET ROLE to, in a schema that
+-- role can create in. Its prediction functions must not exist yet or belong to
+-- another queued model, since the agent creates them as superuser.
 CREATE OR REPLACE FUNCTION pg_oblako.record_model(
-    p_schema text, p_name text, p_function text, p_target text, p_query text,
-    p_features text, p_spec text, p_job text)
+    p_role text, p_schema text, p_name text, p_function text, p_target text,
+    p_query text, p_features text, p_spec text, p_job text)
 RETURNS void
-LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog AS $$
-INSERT INTO pg_oblako.models (schema_name, model_name, owner, function_name,
-    target, query, features, spec, model_state, version, training_job_name)
-VALUES (p_schema, p_name, session_user, p_function, p_target, p_query,
-    p_features, p_spec, 'TRAINING', md5(random()::text || clock_timestamp()::text),
-    p_job);
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+BEGIN
+    IF NOT pg_has_role(session_user, p_role, 'MEMBER') THEN
+        RAISE EXCEPTION 'permission denied to create a model as role "%"', p_role;
+    END IF;
+    IF NOT has_schema_privilege(p_role, p_schema, 'CREATE') THEN
+        RAISE EXCEPTION 'permission denied for schema %', p_schema;
+    END IF;
+    LOCK TABLE pg_oblako.models IN SHARE ROW EXCLUSIVE MODE;
+    IF EXISTS (
+        SELECT 1 FROM pg_proc
+        WHERE pronamespace = p_schema::regnamespace
+          AND proname IN (p_function, p_function || '_probabilities')
+    ) OR EXISTS (
+        SELECT 1 FROM pg_oblako.models
+        WHERE schema_name = p_schema
+          AND (function_name IN (p_function, p_function || '_probabilities')
+               OR function_name || '_probabilities' = p_function)
+    ) THEN
+        RAISE EXCEPTION 'function "%.%" already exists or belongs to another model',
+            p_schema, p_function;
+    END IF;
+    INSERT INTO pg_oblako.models (schema_name, model_name, owner, login,
+        function_name, target, query, features, spec, model_state, version,
+        training_job_name, recorded)
+    VALUES (p_schema, p_name, p_role, session_user, p_function, p_target, p_query,
+        p_features, p_spec, 'TRAINING',
+        md5(random()::text || clock_timestamp()::text), p_job, true);
+END;
+$$;
+
+-- Forget a model whose owning role the caller holds.
+CREATE OR REPLACE FUNCTION pg_oblako.forget_model(p_schema text, p_name text)
+RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+DECLARE
+    model_owner text;
+BEGIN
+    SELECT owner INTO model_owner FROM pg_oblako.models
+    WHERE schema_name = p_schema AND model_name = p_name;
+    IF model_owner IS NULL THEN
+        RETURN;
+    END IF;
+    IF NOT pg_has_role(session_user, model_owner, 'MEMBER') THEN
+        RAISE EXCEPTION 'must be owner of model %.%', p_schema, p_name;
+    END IF;
+    DELETE FROM pg_oblako.models WHERE schema_name = p_schema AND model_name = p_name;
+END;
 $$;
 
 -- The functions and svv_ml_model_info are Redshift's built-ins, so they go to
@@ -105,6 +163,7 @@ SELECT current_database()::char(128) AS database_name,
             ELSE coalesce(failure_reason, model_state)
         END)::char(128)              AS model_state
 FROM pg_oblako.models;
+GRANT SELECT ON svv_ml_model_info TO PUBLIC;
 
 -- back to the session defaults, for whoever runs this file next in the session
 RESET search_path;
