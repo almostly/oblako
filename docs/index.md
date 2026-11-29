@@ -64,6 +64,7 @@ download the
 quickstart
 architecture
 services
+security
 dashboard
 runtimes
 api
