@@ -64,19 +64,38 @@ POSTGRES_TLS_ARGS = [
 ]
 
 
-def ensure_cert() -> Path:
+def ensure_cert(region: str | None = None) -> Path:
     """Create this machine's certificate for RDS, once, and return its directory.
 
     It names localhost and every DB instance endpoint, ``<id>.<region>.rds.localhost``,
-    with one wildcard per region, since a wildcard covers a single label.
+    with one wildcard per region, since a wildcard covers a single label. A certificate
+    that does not name ``region`` (or a region added since) is made again. A file lock
+    keeps concurrent starts from writing a key and a certificate that do not match.
     """
+    import fcntl
+
     import boto3
+    from cryptography import x509
 
     from oblako.services.redshift import ensure_cert as make_cert
 
     regions = {*boto3.session.Session().get_available_regions("rds"), config.region()}
+    if region:
+        regions.add(region)
     dns_names = ["localhost", *(f"*.{r}.rds.localhost" for r in sorted(regions))]
-    return make_cert(CERT_DIR, dns_names=dns_names)
+    CERT_DIR.mkdir(parents=True, exist_ok=True)
+    crt = CERT_DIR / "server.crt"
+    with open(CERT_DIR / ".lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if crt.exists():
+            cert = x509.load_pem_x509_certificate(crt.read_bytes())
+            named = cert.extensions.get_extension_for_class(
+                x509.SubjectAlternativeName
+            ).value.get_values_for_type(x509.DNSName)
+            if not set(dns_names) <= set(named):
+                crt.unlink()
+                (CERT_DIR / "server.key").unlink(missing_ok=True)
+        return make_cert(CERT_DIR, dns_names=dns_names)
 
 
 def cert_volume() -> dict[str, dict[str, str]]:
