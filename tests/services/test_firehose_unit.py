@@ -79,6 +79,18 @@ def test_copy_statement():
     )
 
 
+def test_copy_statement_quotes_the_object_and_role():
+    """A quote in a prefix or role stays inside its literal."""
+    conf = {
+        "RoleARN": "arn:aws:iam::123456789012:role/o'brien",
+        "CopyCommand": {"DataTableName": "events"},
+    }
+    assert copy_statement(conf, "bucket", "it's/key.gz") == (
+        "COPY events FROM 's3://bucket/it''s/key.gz' "
+        "CREDENTIALS 'aws_iam_role=arn:aws:iam::123456789012:role/o''brien'"
+    )
+
+
 def test_missing_kinesis_source_registers_nothing(tmp_path, monkeypatch):
     """A create that fails on its source stream leaves no stream behind."""
     # the package exports its ASGI app as `app`, so import the module by name

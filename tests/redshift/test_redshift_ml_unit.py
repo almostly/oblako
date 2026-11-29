@@ -192,6 +192,16 @@ def test_every_generated_function_compiles():
                 assert '"s"."f' in sql and "(float8, float8)" in sql
 
 
+def test_names_are_data_in_the_generated_function():
+    # a hostile function name or version stays inside string literals
+    evil = 'f"); import os; os.system("id"); ("'
+    sql = udf_sql("s", evil, "v'); DROP TABLE x; --", 1, "regression", "LINEAR_LEARNER")
+    tree = ast.parse(sql.split("$oblako_udf$", 2)[1])
+    calls = [n.func for n in ast.walk(tree) if isinstance(n, ast.Call)]
+    assert not any(isinstance(f, ast.Attribute) and f.attr == "system" for f in calls)
+    assert "WHERE version = $1" in sql
+
+
 def test_linear_multiclass_argmax_and_probabilities():
     m = {
         "classes": [10.0, 20.0, 30.0],
