@@ -11,6 +11,25 @@ versioned entries below.
 
 ## Unreleased
 
+## v0.7.9 (2026-11-29)
+
+Security fixes: other machines and web pages can no longer reach oblako's dashboard
+or its engines, and inputs that name files or run SQL stay inside their folder or
+database role. A new page, [Security model](https://oblako-sdk.almostly.ai/security.html),
+lists what oblako protects and which AWS checks it doesn't make.
+
+### Changed
+
+- **Dashboard**: serves files only from its own build (an encoded `../` path returned any file the user could read). It answers only requests addressed to `localhost`, `127.0.0.1` or `::1`, which stops DNS rebinding; `OBLAKO_DASHBOARD_HOSTS` adds names for `--host`. It accepts state-changing requests only from its own page or the Vite dev server, and refuses requests a page on another site sends, so another site can no longer run Python through the Notebook API
+- **Engines**: the S3 extensions (8020), Glue catalog (8486), Lambda shim (3001) and MWAA (8016) listen on `127.0.0.1` and `::1`, plus the address containers reach the host on (the docker bridge's gateway, or Apple container's vmnet gateway), not on every interface. `oblako redshift-data`, `rds-data`, `bedrock-runtime`, `cloudformation` and `agentcore run` listen on `127.0.0.1`. `OBLAKO_BIND_ADDRESS` still opens them to a network on purpose
+- **Containers**: when oblako can't find the docker bridge's gateway, ports are published on `127.0.0.1` only (they were published on every interface)
+- **Redshift ML**: a database user can no longer queue SQL for the agent to run as superuser. `CREATE MODEL` records a model through `pg_oblako.record_model`, which checks the caller's role, the schema and that the prediction functions are free; the agent trains logged in as the model's creator, in their role, and never replaces a function that isn't the model's own. Users drop only their own models, and every user can read `svv_ml_model_info`. Models queued before this release by a direct insert are marked failed
+- **SageMaker**: `ChannelName` must match SageMaker's pattern, be unique and not be `.` or `..`, so input data can't be written outside the job's folder
+- **MWAA**: environment names must match MWAA's pattern (an environment named `..` made delete remove `~/.oblako`)
+- **Firehose**: the S3 location and role in Redshift `COPY` are quoted
+- **Moto**: the image is pinned to 5.2.6 by digest, since it gets the Docker socket
+- **CI**: every GitHub Action is pinned to a commit SHA; Dependabot proposes bumps
+
 ## v0.7.8 (2026-11-29)
 
 Glue's Python shell library set `none` has the botocore AWS lists, and a test checks the
