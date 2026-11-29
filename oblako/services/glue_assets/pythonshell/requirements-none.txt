@@ -1,2 +1,4 @@
-# Glue Python shell 3.9, library-set "none": botocore alone (awscli left out)
-botocore==1.24.21
+# Glue Python shell 3.9, library-set "none": the botocore AWS lists in
+# https://docs.aws.amazon.com/glue/latest/dg/add-job-python.html (awscli left out:
+# the awscli listed, 1.23.5, needs botocore 1.25.5, not the botocore listed)
+botocore==1.23.5

@@ -1,8 +1,9 @@
 """Send boto3, awswrangler and s3fs to oblako's endpoints, and trust its Redshift.
 
 botocore reads ``AWS_ENDPOINT_URL_<SERVICE>`` itself only from 1.31 on, and Glue's
-Python shell 3.9 ships 1.24. This fills a client's ``endpoint_url`` from those
-variables when the caller gives none, so job scripts carry no endpoint. The
+Python shell 3.9 ships 1.23 (library set none) or 1.24 (analytics). This fills a
+client's ``endpoint_url`` from those variables when the caller gives none, so job
+scripts carry no endpoint. The
 runner also mounts the keeper ``oblako trust`` writes, which adds oblako's
 Redshift certificates to redshift_connector's CA bundle.
 """
