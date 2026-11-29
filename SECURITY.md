@@ -1,8 +1,11 @@
 # Security policy
 
 oblako runs AWS-shaped services on your own machine for development and testing.
-It is not meant to face a network: services listen on this machine only
-(`127.0.0.1`), and the dashboard warns when you bind it elsewhere.
+It is not meant to face a network: services listen on this machine and its
+containers only, and the dashboard answers only `localhost`. It doesn't check
+credentials or IAM policies. The
+[security model](https://oblako-sdk.almostly.ai/security.html) lists what oblako
+protects and what it doesn't check.
 
 ## Reporting a vulnerability
 
