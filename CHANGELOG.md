@@ -11,6 +11,17 @@ versioned entries below.
 
 ## Unreleased
 
+## v0.7.8 (2026-11-29)
+
+Glue's Python shell library set `none` has the botocore AWS lists, and a test checks the
+Feature Store against answers recorded on SageMaker.
+
+### Changed
+
+- **Glue**: Python shell jobs with `library-set` `none` run with botocore 1.23.5, the version AWS lists for that set (it was 1.24.21). The AWS CLI stays out of both sets, because the awscli AWS lists, 1.23.5, needs botocore 1.25.5
+- **SageMaker**: a test replays 52 Feature Store cases (control-plane refusals, which write the online store keeps, ISO and `Fractional` event times, record checks) and compares every answer with SageMaker's, recorded on 2026-11-28; `python -m tests.sagemaker.featurestore_parity --profile <aws profile>` records them again
+- **Docs**: the book's CI pins oblako 0.7.7
+
 ## v0.7.7 (2026-11-29)
 
 oblako's PostgreSQL presents one certificate per machine, so clients verify it with

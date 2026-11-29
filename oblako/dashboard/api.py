@@ -32,7 +32,7 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="oblako", version="0.7.7", lifespan=lifespan)
+app = FastAPI(title="oblako", version="0.7.8", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
