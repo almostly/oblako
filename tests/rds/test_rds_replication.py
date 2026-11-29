@@ -11,6 +11,7 @@ import psycopg
 import pytest
 
 from oblako.engines import rds_control
+from oblako.services.rds import CERT_DIR
 
 PASSWORD = "Secret123"
 GROUP = "pytest-logical"
@@ -60,10 +61,11 @@ def _wait(rds, iid):
 
 
 def _connect(instance):
-    """Connect as RDS clients do: TLS required, as psycopg and Feast default to."""
+    """Connect over verified TLS, with this machine's certificate as the root."""
     endpoint = instance["Endpoint"]
     return psycopg.connect(
-        sslmode="require",
+        sslmode="verify-full",
+        sslrootcert=str(CERT_DIR / "server.crt"),
         host=endpoint["Address"],
         port=endpoint["Port"],
         user="app",
