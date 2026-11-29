@@ -44,8 +44,8 @@ def bind_addresses(client) -> list[str]:
     (host.docker.internal). Docker Desktop routes that to the host's loopback; other
     engines (native Linux Docker, Colima, Podman) route it to the docker bridge's
     gateway, which is internal to the machine, so the ports also listen there. If
-    the gateway cannot be found, the ports listen everywhere, as before, so nothing
-    breaks. OBLAKO_BIND_ADDRESS (one address or a comma-separated list, such as
+    the gateway cannot be found, they listen on 127.0.0.1 only, never on every
+    interface. OBLAKO_BIND_ADDRESS (one address or a comma-separated list, such as
     0.0.0.0 on a server the whole team uses) overrides all of this.
     """
     chosen = os.environ.get("OBLAKO_BIND_ADDRESS")
@@ -65,7 +65,7 @@ def bind_addresses(client) -> list[str]:
             ipam = client.networks.get("bridge").attrs["IPAM"]["Config"]
             found = ["127.0.0.1", ipam[0]["Gateway"]]
         except Exception:
-            found = ["0.0.0.0"]
+            found = ["127.0.0.1"]  # never every interface by accident
     try:
         client._oblako_bind_addresses = found
     except AttributeError:

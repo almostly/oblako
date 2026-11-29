@@ -83,7 +83,7 @@ def invoke(payload: dict, port: int = DEFAULT_PORT, timeout: float = 120.0) -> d
         return {"raw": body}
 
 
-def run(entrypoint: str, port: int = DEFAULT_PORT, host: str = "0.0.0.0") -> None:
+def run(entrypoint: str, port: int = DEFAULT_PORT, host: str = "127.0.0.1") -> None:
     """Load an agent file and serve it (blocks).
 
     The file must define a module-level ``BedrockAgentCoreApp`` instance.

@@ -14,6 +14,7 @@ import threading
 import time
 
 from oblako import ports
+from oblako.engines import listen
 from oblako.engines.identity import claim_port, identify, is_engine
 
 from .app import app, create_app
@@ -34,8 +35,8 @@ def is_running(port: int = DEFAULT_PORT, timeout: float = 0.5) -> bool:
 def start_in_thread(port: int = DEFAULT_PORT) -> str:
     """Start the MWAA engine in a daemon thread (idempotent). Returns its URL.
 
-    It listens on IPv6 and IPv4: boto3 calls ``api.localhost`` and
-    ``env.localhost``, which macOS resolves to ``::1``.
+    It listens on ``::1`` as well as ``127.0.0.1``: boto3 calls ``api.localhost``
+    and ``env.localhost``, which macOS resolves to ``::1``.
     """
     import uvicorn
 
@@ -48,12 +49,14 @@ def start_in_thread(port: int = DEFAULT_PORT) -> str:
         claim_port(port, "mwaa")
         config = uvicorn.Config(
             identify(create_app(), "mwaa"),
-            host="::",
+            host="127.0.0.1",
             port=port,
             log_level="warning",
         )
         server = uvicorn.Server(config)
-        thread = threading.Thread(target=server.run, daemon=True)
+        thread = threading.Thread(
+            target=server.run, kwargs={"sockets": listen.sockets(port)}, daemon=True
+        )
         thread.start()
         _servers[port] = server
 

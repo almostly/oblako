@@ -8,8 +8,9 @@ machine's Task call a registered local "function". The ``bedrock-invoke`` functi
 forwards to the real local model (Ollama) via ``BedrockAdapter``, so a Bedrock
 prompt-chain state machine runs end to end against your local model.
 
-It binds 0.0.0.0 so the Step Functions container reaches it on
-``host.docker.internal:3001`` (the service adds the ``host-gateway`` mapping).
+It listens where containers reach the host (see :mod:`oblako.engines.listen`), so
+the Step Functions container calls it on ``host.docker.internal:3001`` (the
+service adds the ``host-gateway`` mapping).
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from oblako.engines import listen
 from oblako.engines.identity import claim_port, identify, is_engine
 
 DEFAULT_PORT = 3001
@@ -115,7 +117,7 @@ def is_running(port: int = DEFAULT_PORT, timeout: float = 0.5) -> bool:
 
 
 def start_in_thread(port: int = DEFAULT_PORT) -> str:
-    """Start the lambda shim in a daemon thread (idempotent). Binds 0.0.0.0."""
+    """Start the lambda shim in a daemon thread (idempotent)."""
     import uvicorn
 
     url = f"http://localhost:{port}"
@@ -127,12 +129,14 @@ def start_in_thread(port: int = DEFAULT_PORT) -> str:
         claim_port(port, "lambda_shim")
         config = uvicorn.Config(
             identify(create_app(), "lambda_shim"),
-            host="0.0.0.0",
+            host="127.0.0.1",
             port=port,
             log_level="warning",
         )
         server = uvicorn.Server(config)
-        thread = threading.Thread(target=server.run, daemon=True)
+        thread = threading.Thread(
+            target=server.run, kwargs={"sockets": listen.sockets(port)}, daemon=True
+        )
         thread.start()
         _servers[port] = server
 

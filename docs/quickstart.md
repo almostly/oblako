@@ -118,7 +118,12 @@ their containers publish their ports on `127.0.0.1`, and `oblako dashboard` and
 listen there too. Containers still reach each other through the host
 (`host.docker.internal`): Docker Desktop routes that to the host's loopback, and on
 other engines (native Linux Docker, Colima, Podman) the ports also listen on the
-docker bridge's gateway, an address internal to the machine.
+docker bridge's gateway, an address internal to the machine. If oblako can't find
+that gateway, the ports listen on `127.0.0.1` only. The Python engines that
+containers call, such as the Glue catalog (Trino) and the Lambda shim (Step
+Functions), listen on the same addresses, and the standalone servers
+(`oblako redshift-data`, `oblako rds-data`, `oblako bedrock-runtime`, `oblako
+cloudformation`, `oblako agentcore run`) on `127.0.0.1`.
 
 To share oblako with other machines on purpose, such as a server your team uses,
 set `OBLAKO_BIND_ADDRESS` (one address, or a comma-separated list) before `oblako

@@ -230,7 +230,7 @@ def cmd_redshift_data(args):
     from oblako.engines.identity import identify
     from oblako.engines.redshift_data.app import app
 
-    uvicorn.run(identify(app, "redshift_data"), host="0.0.0.0", port=port)
+    uvicorn.run(identify(app, "redshift_data"), host="127.0.0.1", port=port)
 
 
 def cmd_bedrock_runtime(args):
@@ -243,7 +243,7 @@ def cmd_bedrock_runtime(args):
     from oblako.engines.bedrock_runtime.app import app
     from oblako.engines.identity import identify
 
-    uvicorn.run(identify(app, "bedrock_runtime"), host="0.0.0.0", port=port)
+    uvicorn.run(identify(app, "bedrock_runtime"), host="127.0.0.1", port=port)
 
 
 def cmd_rds_data(args):
@@ -256,7 +256,7 @@ def cmd_rds_data(args):
     from oblako.engines.identity import identify
     from oblako.engines.rds_data.app import app
 
-    uvicorn.run(identify(app, "rds_data"), host="0.0.0.0", port=port)
+    uvicorn.run(identify(app, "rds_data"), host="127.0.0.1", port=port)
 
 
 # CloudFormation
@@ -278,7 +278,7 @@ def cmd_cloudformation(args):
     from oblako.engines.cloudformation.app import app
     from oblako.engines.identity import identify
 
-    uvicorn.run(identify(app, "cloudformation"), host="0.0.0.0", port=port)
+    uvicorn.run(identify(app, "cloudformation"), host="127.0.0.1", port=port)
 
 
 # -----------------------------------------------------------------------------------------------

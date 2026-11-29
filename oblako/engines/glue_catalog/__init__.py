@@ -40,6 +40,7 @@ from starlette.routing import Route
 from oblako import config
 from oblako.engines.glue_catalog.expression import compile_expression
 from oblako.engines.glue_catalog.store import GlueStore
+from oblako.engines import listen
 from oblako.engines.identity import claim_port, identify, is_engine
 
 DEFAULT_PORT = 8486
@@ -823,12 +824,14 @@ def start_in_thread(port: int = DEFAULT_PORT) -> str:
         claim_port(port, "glue_catalog")
         ucfg = uvicorn.Config(
             identify(create_app(), "glue_catalog"),
-            host="0.0.0.0",  # Trino's Glue metastore reaches it from its container
+            host="127.0.0.1",  # Trino reaches it from its container: see listen
             port=port,
             log_level="warning",
         )
         server = uvicorn.Server(ucfg)
-        thread = threading.Thread(target=server.run, daemon=True)
+        thread = threading.Thread(
+            target=server.run, kwargs={"sockets": listen.sockets(port)}, daemon=True
+        )
         thread.start()
         _servers[port] = server
 
