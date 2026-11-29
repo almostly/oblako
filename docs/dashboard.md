@@ -5,8 +5,17 @@ System**, the same components as the real AWS Console, at
 <http://localhost:8000>. It's a read-and-act view over everything that's running.
 
 It listens on `127.0.0.1`, so only your own machine can open it: it has no login,
-and its Notebook page runs Python against your services. `--host` makes it listen
-elsewhere, with a warning; do that only on a network you trust.
+and its Notebook page runs Python against your services. It also answers only
+requests addressed to `localhost`, `127.0.0.1` or `::1`, so a web page can't reach
+it by pointing its own domain at your machine (DNS rebinding). Changes sent from a
+page on another site are refused.
+
+`--host` makes it listen elsewhere, with a warning; do that only on a network you
+trust. Name the hosts it should answer to as well:
+
+```bash
+OBLAKO_DASHBOARD_HOSTS=devbox.internal oblako dashboard --host 0.0.0.0
+```
 
 ## Pages
 
