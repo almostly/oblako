@@ -191,6 +191,9 @@ def _remove_container(client, name: str) -> None:
 
 def _run(instance_id: str, record: dict, **spec):
     """Create the container on the oblako-rds network under its endpoint name, start it."""
+    from oblako.services.rds import ensure_cert
+
+    ensure_cert()  # mounted into the container: it must exist first
     client = _docker()
     image = _image()
     try:
@@ -266,7 +269,11 @@ def _primary_spec(instance_id: str, record: dict) -> dict:
     """Return the container spec of a primary: postgres settings, env and volumes."""
     port = record["port"]
     wal_level = "logical" if record["logical"] else "replica"
-    from oblako.services.rds import POSTGRES_TLS_ARGS, postgres_tls_command
+    from oblako.services.rds import (
+        POSTGRES_TLS_ARGS,
+        cert_volume,
+        postgres_tls_command,
+    )
 
     return {
         "entrypoint": postgres_tls_command(
@@ -290,13 +297,18 @@ def _primary_spec(instance_id: str, record: dict) -> dict:
         "volumes": {
             _volume(instance_id): {"bind": PGDATA, "mode": "rw"},
             str(_init_dir()): {"bind": "/docker-entrypoint-initdb.d", "mode": "ro"},
+            **cert_volume(),
         },
     }
 
 
 def _replica_spec(instance_id: str, record: dict) -> dict:
     """Return the container spec of a replica that streams from its source."""
-    from oblako.services.rds import POSTGRES_TLS_ARGS, POSTGRES_TLS_SETUP
+    from oblako.services.rds import (
+        POSTGRES_TLS_ARGS,
+        POSTGRES_TLS_SETUP,
+        cert_volume,
+    )
 
     source = get(record["source"])
     if source is None:
@@ -317,7 +329,10 @@ def _replica_spec(instance_id: str, record: dict) -> dict:
             "SOURCE_USER": source["user"],
             "PGPASSWORD": source["password"],
         },
-        "volumes": {_volume(instance_id): {"bind": PGDATA, "mode": "rw"}},
+        "volumes": {
+            _volume(instance_id): {"bind": PGDATA, "mode": "rw"},
+            **cert_volume(),
+        },
     }
 
 

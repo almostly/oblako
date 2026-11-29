@@ -142,6 +142,24 @@ def test_compose_rds_starts_as_oblako_up_rds_does():
     assert rds["command"] == RdsService().command
 
 
+def test_rds_certificate_names_every_instance_endpoint(tmp_path, monkeypatch):
+    """The certificate covers localhost and <id>.<region>.rds.localhost endpoints."""
+    from cryptography import x509
+
+    from oblako.services import rds
+
+    monkeypatch.setattr(rds, "CERT_DIR", tmp_path)
+    cert = x509.load_pem_x509_certificate(
+        (rds.ensure_cert() / "server.crt").read_bytes()
+    )
+    names = cert.extensions.get_extension_for_class(
+        x509.SubjectAlternativeName
+    ).value.get_values_for_type(x509.DNSName)
+    assert "localhost" in names
+    assert {"*.us-east-1.rds.localhost", "*.eu-west-1.rds.localhost"} <= set(names)
+    assert rds.RdsService().volumes[str(tmp_path)]["bind"] == "/etc/oblako-rds"
+
+
 def test_rds_service_mysql_engine():
     from oblako.services.rds import RdsService
 

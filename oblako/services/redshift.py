@@ -18,6 +18,7 @@ Three ways in:
                             for real against the engine (auto-starts the server).
 """
 
+from collections.abc import Sequence
 from pathlib import Path
 
 import psycopg2
@@ -60,11 +61,13 @@ CERT_DIR = Path.home() / ".oblako" / "redshift" / "tls"
 LEGACY_CERT_SHA256 = "163ec1ef92f7c3ef5fc4ff74fbed5e388a0287ad552f2447b8da4f322370dc31"
 
 
-def ensure_cert(cert_dir: Path | None = None) -> Path:
+def ensure_cert(
+    cert_dir: Path | None = None, dns_names: Sequence[str] = ("localhost",)
+) -> Path:
     """Create this machine's certificate and key for the Redshift proxy, once.
 
-    A server certificate for localhost and 127.0.0.1 only (CA:FALSE), so even its
-    key could not vouch for another host. Kept across restarts and rebuilds, so a
+    A server certificate for ``dns_names`` and 127.0.0.1 only (CA:FALSE), so even
+    its key could not vouch for another host. Kept across restarts and rebuilds, so a
     bundle that trusts it (``oblako trust``) stays valid. Its subject carries a
     random OU: OpenSSL finds a trusted self-signed certificate by its subject, and
     two trusted oblako certificates with one subject make it reject the server.
@@ -104,7 +107,7 @@ def ensure_cert(cert_dir: Path | None = None) -> Path:
         .add_extension(
             x509.SubjectAlternativeName(
                 [
-                    x509.DNSName("localhost"),
+                    *(x509.DNSName(dns) for dns in dns_names),
                     x509.IPAddress(ipaddress.ip_address("127.0.0.1")),
                 ]
             ),

@@ -18,6 +18,7 @@ SQL behavior, simulated topology.
 
 import importlib
 import shlex
+from pathlib import Path
 from typing import TypedDict
 
 from oblako import config, ports
@@ -36,15 +37,21 @@ POSTGRES_IMAGE = (
 
 
 # RDS accepts TLS, and Postgres clients such as psycopg and Feast ask for it by
-# default (sslmode=require). Each container makes its own self-signed certificate
-# the first time it starts, so no key ships with the image or is shared. openssl's
-# errors stay in the container log, and a half-made pair is made again.
+# default (sslmode=require). Each container presents this machine's certificate
+# (``ensure_cert``), mounted at /etc/oblako-rds, so a client can verify it with
+# sslmode=verify-full and sslrootcert pointed at CERT_DIR / "server.crt". A container
+# started without the mount (docker compose) makes its own certificate the first time
+# it starts. openssl's errors stay in the container log, and a half-made pair is made
+# again.
+CERT_DIR = Path.home() / ".oblako" / "rds" / "tls"
+_MOUNTED_CERT_DIR = "/etc/oblako-rds"
 _TLS_DIR = "/var/lib/postgresql/tls"
 POSTGRES_TLS_SETUP = (
-    f"{{ [ -s {_TLS_DIR}/server.crt ] && [ -s {_TLS_DIR}/server.key ]; }}"
-    f" || {{ mkdir -p {_TLS_DIR}"
-    " && openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj /CN=localhost"
-    f" -keyout {_TLS_DIR}/server.key -out {_TLS_DIR}/server.crt; }}"
+    f"mkdir -p {_TLS_DIR} && if [ -s {_MOUNTED_CERT_DIR}/server.crt ]; then"
+    f" cp {_MOUNTED_CERT_DIR}/server.crt {_MOUNTED_CERT_DIR}/server.key {_TLS_DIR}/;"
+    f" elif ! {{ [ -s {_TLS_DIR}/server.crt ] && [ -s {_TLS_DIR}/server.key ]; }}; then"
+    " openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj /CN=localhost"
+    f" -keyout {_TLS_DIR}/server.key -out {_TLS_DIR}/server.crt; fi"
     f" && chown -R postgres:postgres {_TLS_DIR} && chmod 600 {_TLS_DIR}/server.key"
 )
 POSTGRES_TLS_ARGS = [
@@ -55,6 +62,26 @@ POSTGRES_TLS_ARGS = [
     "-c",
     f"ssl_key_file={_TLS_DIR}/server.key",
 ]
+
+
+def ensure_cert() -> Path:
+    """Create this machine's certificate for RDS, once, and return its directory.
+
+    It names localhost and every DB instance endpoint, ``<id>.<region>.rds.localhost``,
+    with one wildcard per region, since a wildcard covers a single label.
+    """
+    import boto3
+
+    from oblako.services.redshift import ensure_cert as make_cert
+
+    regions = {*boto3.session.Session().get_available_regions("rds"), config.region()}
+    dns_names = ["localhost", *(f"*.{r}.rds.localhost" for r in sorted(regions))]
+    return make_cert(CERT_DIR, dns_names=dns_names)
+
+
+def cert_volume() -> dict[str, dict[str, str]]:
+    """Return the read-only mount of this machine's certificate (``ensure_cert`` makes it)."""
+    return {str(CERT_DIR): {"bind": _MOUNTED_CERT_DIR, "mode": "ro"}}
 
 
 def postgres_tls_command(postgres_args: list[str]) -> list[str]:
@@ -134,7 +161,8 @@ class RdsService(Service):
             image=spec["image"],
             ports=[PortMapping(container_port=spec["container_port"], host_port=port)],
             environment=environment,
-            volumes={spec["volume"]: {"bind": spec["data_dir"], "mode": "rw"}},
+            volumes={spec["volume"]: {"bind": spec["data_dir"], "mode": "rw"}}
+            | (cert_volume() if engine == "postgres" else {}),
             command=postgres_tls_command(POSTGRES_TLS_ARGS)
             if engine == "postgres"
             else None,
@@ -179,6 +207,8 @@ class RdsService(Service):
         """Start the engine, then the RDS control plane that runs one per DB instance."""
         from oblako.engines import host
 
+        if self.engine == "postgres":
+            ensure_cert()  # mounted into the container: it must exist first
         super().start()
         if self.control_port == ports.RDS_CONTROL:
             host.start("rds-control")

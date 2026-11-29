@@ -117,7 +117,7 @@ services:
       - bash
       - -c
       - >-
-        { [ -s /var/lib/postgresql/tls/server.crt ] && [ -s /var/lib/postgresql/tls/server.key ]; } || { mkdir -p /var/lib/postgresql/tls && openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj /CN=localhost -keyout /var/lib/postgresql/tls/server.key -out /var/lib/postgresql/tls/server.crt; } && chown -R postgres:postgres /var/lib/postgresql/tls && chmod 600 /var/lib/postgresql/tls/server.key && exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/var/lib/postgresql/tls/server.crt -c ssl_key_file=/var/lib/postgresql/tls/server.key
+        mkdir -p /var/lib/postgresql/tls && if [ -s /etc/oblako-rds/server.crt ]; then cp /etc/oblako-rds/server.crt /etc/oblako-rds/server.key /var/lib/postgresql/tls/; elif ! { [ -s /var/lib/postgresql/tls/server.crt ] && [ -s /var/lib/postgresql/tls/server.key ]; }; then openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj /CN=localhost -keyout /var/lib/postgresql/tls/server.key -out /var/lib/postgresql/tls/server.crt; fi && chown -R postgres:postgres /var/lib/postgresql/tls && chmod 600 /var/lib/postgresql/tls/server.key && exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/var/lib/postgresql/tls/server.crt -c ssl_key_file=/var/lib/postgresql/tls/server.key
 
   # Control plane (Redshift clusters, RDS/Aurora instances+clusters) via moto.
   moto:
