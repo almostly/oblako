@@ -37,6 +37,7 @@ def test_download_refuses_an_escaping_name_before_touching_disk(tmp_path: Path) 
     work = tmp_path / "job"
     work.mkdir()
     with pytest.raises(ValueError, match="channelName"):
-        SageMakerExecutor._download_channels(None, None, [channel], str(work))  # type: ignore[arg-type]
+        executor = object.__new__(SageMakerExecutor)  # no state: nothing is started
+        executor._download_channels(None, [channel], str(work))
     assert list(tmp_path.iterdir()) == [work]
     assert list(work.iterdir()) == []
