@@ -11,6 +11,11 @@ import urllib.request
 from .base import Service, PortMapping
 
 
+# A fixed release: moto gets the Docker socket, so a moved tag would run new code
+# with control of the host's containers. Bump it on purpose.
+MOTO_IMAGE = "motoserver/moto:5.2.6"
+
+
 class MotoService(Service):
     """Moto server service providing AWS control-plane APIs locally."""
 
@@ -24,7 +29,7 @@ class MotoService(Service):
         """
         super().__init__(
             name="moto",
-            image="motoserver/moto:latest",
+            image=MOTO_IMAGE,
             ports=[PortMapping(container_port=5000, host_port=host_port)],
             volumes={
                 "/var/run/docker.sock": {"bind": "/var/run/docker.sock", "mode": "rw"}
