@@ -159,6 +159,14 @@ def test_rds_certificate_names_every_instance_endpoint(tmp_path, monkeypatch):
     assert {"*.us-east-1.rds.localhost", "*.eu-west-1.rds.localhost"} <= set(names)
     assert rds.RdsService().volumes[str(tmp_path)]["bind"] == "/etc/oblako-rds"
 
+    # a region the certificate does not name makes it again, with that region
+    rds.ensure_cert("xx-test-1")
+    cert = x509.load_pem_x509_certificate((tmp_path / "server.crt").read_bytes())
+    names = cert.extensions.get_extension_for_class(
+        x509.SubjectAlternativeName
+    ).value.get_values_for_type(x509.DNSName)
+    assert "*.xx-test-1.rds.localhost" in names
+
 
 def test_rds_service_mysql_engine():
     from oblako.services.rds import RdsService

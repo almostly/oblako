@@ -193,7 +193,7 @@ def _run(instance_id: str, record: dict, **spec):
     """Create the container on the oblako-rds network under its endpoint name, start it."""
     from oblako.services.rds import ensure_cert
 
-    ensure_cert()  # mounted into the container: it must exist first
+    ensure_cert(record["region"])  # mounted into the container: it must exist first
     client = _docker()
     image = _image()
     try:
