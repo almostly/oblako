@@ -77,15 +77,17 @@ def outcome(call: Callable[[], Any]) -> str:
 def run_cases(sm: Any, fs: Any, wait_seconds: float = 5) -> dict[str, str]:
     """Run every case against a SageMaker and a Feature Store runtime client.
 
-    Groups are named ``parity-<run>-...`` with a random run id, which the
-    returned outcomes carry as ``<run>``, and all of them are deleted at the end.
+    Groups are named ``parity-<run>-...`` with a random 12-character run id,
+    which the returned outcomes carry as ``<run>``, and all of them are deleted at
+    the end.
     """
-    run = uuid.uuid4().hex[:6]
-    created: list[str] = []
+    run = uuid.uuid4().hex[:12]
+    attempted: list[str] = []  # every name a create was sent for, created or not
     results: dict[str, str] = {}
 
     def create(name: str, defs: list[dict[str, str]]) -> str:
         def go() -> None:
+            attempted.append(name)
             sm.create_feature_group(
                 FeatureGroupName=name,
                 RecordIdentifierFeatureName="customer_id",
@@ -93,7 +95,6 @@ def run_cases(sm: Any, fs: Any, wait_seconds: float = 5) -> dict[str, str]:
                 FeatureDefinitions=defs,
                 OnlineStoreConfig={"EnableOnlineStore": True},
             )
-            created.append(name)
 
         return outcome(go)
 
@@ -210,11 +211,29 @@ def run_cases(sm: Any, fs: Any, wait_seconds: float = 5) -> dict[str, str]:
         )
         results["put age not integral"] = put(iso, "abc", "2026-08-26T00:00:00Z")
     finally:
-        for name in created:
-            sm.delete_feature_group(FeatureGroupName=name)
+        _delete_groups(sm, attempted)
     return {
         case: answer.replace(run, RUN_PLACEHOLDER) for case, answer in results.items()
     }
+
+
+def _delete_groups(sm: Any, names: list[str]) -> None:
+    """Delete every group a create was sent for, then raise the first failure.
+
+    A refused or lost create leaves no group, so a not-found answer is expected.
+    """
+    failures: list[ClientError] = []
+    for name in names:
+        try:
+            sm.delete_feature_group(FeatureGroupName=name)
+        except ClientError as err:
+            if err.response["Error"]["Code"] not in (
+                "ResourceNotFound",
+                "ValidationException",
+            ):
+                failures.append(err)
+    if failures:
+        raise failures[0]
 
 
 def main() -> None:
@@ -229,7 +248,9 @@ def main() -> None:
     results = run_cases(
         session.client("sagemaker"), session.client("sagemaker-featurestore-runtime")
     )
-    RECORDED.write_text(json.dumps(results, indent=1) + "\n")
+    partial = RECORDED.with_suffix(".json.tmp")  # replaced whole, never half written
+    partial.write_text(json.dumps(results, indent=1) + "\n")
+    partial.replace(RECORDED)
     print(f"recorded {len(results)} cases in {RECORDED}")
 
 
