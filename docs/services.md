@@ -143,7 +143,8 @@ parameters Amazon's `redshift-connector` driver sends and reports
 (no wire shim for the handshake). A thin proxy bundled in the same container
 makes the engine tolerate Redshift physical DDL (see below). It ships the
 Redshift system tables, `SET query_group`, JSON/scalar
-UDFs (`json_extract_path_text`, `json_array_length`, `median`, `decode`), and the
+UDFs (`json_extract_path_text`, `json_array_length`, `median`, `decode`), the
+hash functions (`sha2`, `sha1` with `sha` and `func_sha1`, and `crc32` as CRC-32C), and the
 Redshift **date/time functions** PostgreSQL lacks: `getdate`, `sysdate`,
 `dateadd`, `datediff` (boundary-crossing semantics), `add_months`, `last_day`,
 `months_between`, `trunc(timestamp)`, `convert_timezone`. `AVG` of a SMALLINT,
