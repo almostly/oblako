@@ -17,11 +17,13 @@ versioned entries below.
 - **IAM**: the policy evaluator checks `Condition` blocks (String, Arn, Bool, Null, Numeric, Date and IpAddress operators, `IfExists`, `ForAnyValue`/`ForAllValues`), `NotAction`, `NotResource` and policy variables, and evaluates trust policies for Federated and Service principals
 - **EKS** (`oblako up eks`, 8023): `CreateCluster` starts a kind cluster that signs service-account tokens with its own OIDC issuer; `DescribeCluster` reports the real status, endpoint, CA and `identity.oidc.issuer`. A pod identity webhook (8024) gives pods whose service account has `eks.amazonaws.com/role-arn` their token and role, as on EKS, with `AWS_ENDPOINT_URL` at the IAM gateway
 - **EKS**: a cluster tagged `oblako:oidc-issuer=local` (or every cluster, with `OBLAKO_OIDC_ISSUER=local`) gets an issuer oblako serves, `https://localhost:8024/id/<ID>`, with its discovery document and keys over HTTPS, so Terraform's `tls_certificate` and eksctl can fetch it
+- **EKS**: `kubectl` signs in with IAM. `aws eks update-kubeconfig` and `aws eks get-token` work: each cluster's API server asks oblako's token webhook who signed the token (the `oblako` profile or a role session from the IAM gateway's STS), then maps the caller through access entries (`CreateAccessEntry`, `AssociateAccessPolicy` and the rest of the API, with access policies bound to Kubernetes' `cluster-admin`, `admin`, `edit` and `view`) or the `aws-auth` ConfigMap, following the cluster's `authenticationMode`
 
 ### Changed
 
 - **IAM**: resource ARNs in policies match case-sensitively, and `[` `]` are literal, as in IAM
 - **Profile**: the `eks` endpoint is the EKS engine (8023), not moto
+- **IAM gateway**: a presigned URL for a service other than S3 verifies whether it was signed over `UNSIGNED-PAYLOAD` or the empty body's hash (botocore's form)
 
 ## v0.7.9 (2026-11-29)
 

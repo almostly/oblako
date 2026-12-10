@@ -146,6 +146,46 @@ The IAM OIDC provider and the trust policy's condition keys then use
 Clusters reach the gateway and the webhook on `host.docker.internal` under
 Docker Desktop, and on the docker bridge's gateway under other Docker engines.
 
+## kubectl with IAM
+
+Each cluster's API server sends bearer tokens it can't check itself to oblako
+(the token webhook on 8024), so `aws eks get-token` works as on EKS:
+
+```bash
+export AWS_PROFILE=oblako AWS_ENDPOINT_URL_EKS=http://localhost:8023
+aws eks create-cluster --name demo --role-arn arn:aws:iam::123456789012:role/eks \
+  --resources-vpc-config '{}' --access-config authenticationMode=API_AND_CONFIG_MAP
+aws eks update-kubeconfig --name demo
+kubectl auth whoami          # arn:aws:iam::123456789012:root, the cluster's creator
+```
+
+A token is a presigned STS `GetCallerIdentity` URL with the cluster's name in
+its signed `x-k8s-aws-id` header. oblako checks it with the secret it holds:
+the `oblako` profile's keys (the account's root user) or a role session the IAM
+gateway's STS issued (`aws sts assume-role --endpoint-url http://localhost:8019`).
+A token for another cluster, with other keys, or older than 15 minutes is
+refused.
+
+Who the caller is inside the cluster follows the cluster's
+`accessConfig.authenticationMode`, as on EKS:
+
+- **Access entries** (`API`, `API_AND_CONFIG_MAP`): `create-access-entry`
+  gives a role or user a username (by default the session's ARN) and
+  Kubernetes groups; `associate-access-policy` grants `AmazonEKSClusterAdminPolicy`,
+  `AmazonEKSAdminPolicy`, `AmazonEKSEditPolicy` or `AmazonEKSViewPolicy`,
+  cluster-wide or in named namespaces.
+- **The `aws-auth` ConfigMap** (`CONFIG_MAP`, `API_AND_CONFIG_MAP`): `mapRoles`
+  and `mapUsers` in `kube-system/aws-auth`, with `{{SessionName}}` and
+  `{{AccountID}}` in usernames. An access entry wins over it.
+
+`CONFIG_MAP` is the default, as for clusters created through the EKS API, and
+`update-cluster-config --access-config` moves a cluster on toward `API`, never
+back. The creator is an admin unless `bootstrapClusterCreatorAdminPermissions`
+is false. A caller with neither an entry nor a mapping gets `Unauthorized`.
+
+The admin kubeconfig in `~/.oblako/eks/<name>/kubeconfig` keeps working
+without IAM.
+
 ## What it doesn't check
 
 - Resource-based policies (S3 bucket policies, KMS key policies, secret
@@ -155,7 +195,9 @@ Docker Desktop, and on the docker bridge's gateway under other Docker engines.
   the admin profile is forwarded to moto.
 - Signatures on the chunks of a streaming upload. The seed signature is
   checked; the chunks pass through.
-- `kubectl` authentication through IAM (`aws eks get-token`). Use the admin
-  kubeconfig in `~/.oblako/eks/<name>/kubeconfig`.
+- EKS's own access-policy authorizer. oblako binds each access policy to the
+  nearest Kubernetes role (`cluster-admin`, `admin`, `edit`, `view`), so the
+  permissions are Kubernetes' versions of those, not EKS's exact lists.
+- Access entries of type `EC2_LINUX`, `FARGATE_LINUX` and the other node types.
 - A cluster is a single kind node. `CreateNodegroup` is recorded in moto and
   adds no nodes.
