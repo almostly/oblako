@@ -155,8 +155,11 @@ def _trust(role: dict) -> dict:
     """Return a role's trust policy as a dict."""
     doc = role["AssumeRolePolicyDocument"]
     if isinstance(doc, str):
-        doc = json.loads(unquote(doc))
-    return doc
+        try:
+            doc = json.loads(unquote(doc))
+        except ValueError:  # IAM refuses such a policy; moto may have kept it
+            return {"Statement": []}
+    return doc if isinstance(doc, dict) else {"Statement": []}
 
 
 def _provider_for(iam, issuer: oidc.Issuer) -> tuple[str, list[str]]:

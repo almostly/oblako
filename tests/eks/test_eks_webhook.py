@@ -41,6 +41,7 @@ def test_role_gets_token_env_and_gateway():
     assert env["AWS_WEB_IDENTITY_TOKEN_FILE"] == f"{webhook.TOKEN_DIR}/token"
     assert env["AWS_REGION"] == "eu-west-1"
     assert env["AWS_ENDPOINT_URL"] == GATEWAY
+    assert env["AWS_ENDPOINT_URL_STS"] == GATEWAY  # Go SDK v2's credentials
     assert container["volumeMounts"] == [
         {"name": webhook.VOLUME, "mountPath": webhook.TOKEN_DIR, "readOnly": True}
     ]
@@ -70,6 +71,7 @@ def test_existing_env_volumes_and_annotations_are_kept():
     container = pod["spec"]["containers"][0]
     env = {e["name"]: e["value"] for e in container["env"]}
     assert env["AWS_ENDPOINT_URL"] == "http://mine" and env["A"] == "1"
+    assert "AWS_ENDPOINT_URL_STS" not in env
     assert [m["name"] for m in container["volumeMounts"]] == ["data", webhook.VOLUME]
     token = pod["spec"]["volumes"][1]["projected"]["sources"][0]["serviceAccountToken"]
     assert token["audience"] == "custom" and token["expirationSeconds"] == 3600

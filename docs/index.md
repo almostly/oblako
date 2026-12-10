@@ -66,6 +66,7 @@ architecture
 services
 security
 irsa
+eks-nodes
 dashboard
 runtimes
 api

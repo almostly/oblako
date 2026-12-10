@@ -10,8 +10,9 @@ oblako serves the same webhook from the host, over HTTPS on 8024, for the kind
 clusters behind its EKS clusters. It makes the same changes as AWS's
 ``amazon-eks-pod-identity-webhook`` (honoring its ``audience``,
 ``token-expiration`` and ``sts-regional-endpoints`` annotations), and adds
-``AWS_ENDPOINT_URL`` pointing at the IAM gateway, so the pod's AWS calls reach
-oblako, and are held to its role, instead of AWS. A pod that sets
+``AWS_ENDPOINT_URL`` (and ``AWS_ENDPOINT_URL_STS``, which the AWS SDK for Go v2
+needs for its credentials) pointing at the IAM gateway, so the pod's AWS calls
+reach oblako, and are held to its role, instead of AWS. A pod that sets
 ``AWS_ENDPOINT_URL`` itself keeps its own.
 """
 
@@ -273,12 +274,23 @@ def configuration(
                         "resources": ["pods"],
                     }
                 ],
+                # kube-system too: add-ons such as Karpenter use IRSA there. The
+                # control plane's own pods are left alone
                 "namespaceSelector": {
                     "matchExpressions": [
                         {
                             "key": "kubernetes.io/metadata.name",
                             "operator": "NotIn",
-                            "values": ["kube-system", "local-path-storage"],
+                            "values": ["local-path-storage"],
+                        }
+                    ]
+                },
+                "objectSelector": {
+                    "matchExpressions": [
+                        {
+                            "key": "tier",
+                            "operator": "NotIn",
+                            "values": ["control-plane"],
                         }
                     ]
                 },
@@ -367,6 +379,12 @@ def patch(pod: dict, annotations: dict, region: str, gateway_url: str) -> list[d
             wanted = [e for e in env if e["name"] not in have]
             if "AWS_ENDPOINT_URL" not in have:
                 wanted.append({"name": "AWS_ENDPOINT_URL", "value": gateway_url})
+                # the AWS SDK for Go v2 builds the STS client behind web identity
+                # credentials before it reads AWS_ENDPOINT_URL: only this reaches it
+                if "AWS_ENDPOINT_URL_STS" not in have:
+                    wanted.append(
+                        {"name": "AWS_ENDPOINT_URL_STS", "value": gateway_url}
+                    )
             base = f"/spec/{kind}/{i}"
             if container.get("env"):
                 ops += [
