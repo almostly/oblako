@@ -94,17 +94,30 @@ async def handle(request: Request) -> Response:
     body = await request.body()
     path = request.url.path
     method = request.method
+    creating = method == "POST" and path.rstrip("/") == "/clusters"
+    base = None
+    if creating:  # refuse a bad issuer choice before moto records the cluster
+        try:
+            request_body = json.loads(body or b"{}")
+            tags = request_body.get("tags") if isinstance(request_body, dict) else None
+            base = clusters.issuer_base(tags)
+        except ValueError as err:
+            return JSONResponse(
+                {"message": str(err)},
+                status_code=400,
+                headers={"x-amzn-ErrorType": "InvalidParameterException"},
+            )
     upstream = await _forward(request, body)
     if upstream.status_code >= 300:
         return _json(upstream)
 
-    if method == "POST" and path.rstrip("/") == "/clusters":
+    if creating:
         document = upstream.json()
         moto_cluster = document.get("cluster") or {}
         name = moto_cluster.get("name")
         if name:
             cluster = await run_in_threadpool(
-                clusters.create, name, _region(request), _on_ready
+                clusters.create, name, _region(request), _on_ready, base
             )
             document["cluster"] = clusters.describe(cluster, moto_cluster)
         return _json(upstream, document)
@@ -163,9 +176,31 @@ async def mutate(request: Request) -> Response:
     )
 
 
+async def issuer_document(request: Request) -> Response:
+    """Serve an OIDC issuer's discovery document or JWKS, as EKS's issuer host does."""
+    from oblako.engines.iam import oidc
+
+    issuer = oidc.by_id(request.path_params["issuer_id"])
+    document = request.path_params["document"]
+    if issuer is not None and document == "keys":
+        return JSONResponse(issuer.jwks())
+    if issuer is not None and document == ".well-known/openid-configuration":
+        return JSONResponse(issuer.discovery())
+    return JSONResponse({"message": "Not Found"}, status_code=404)
+
+
 def create_webhook_app() -> Starlette:
-    """Build the pod identity webhook's ASGI app."""
-    return Starlette(routes=[Route("/mutate/{cluster}", mutate, methods=["POST"])])
+    """Build the HTTPS app: the pod identity webhook and the OIDC issuers."""
+    return Starlette(
+        routes=[
+            Route("/mutate/{cluster}", mutate, methods=["POST"]),
+            Route(
+                "/id/{issuer_id}/{document:path}",
+                issuer_document,
+                methods=["GET"],
+            ),
+        ]
+    )
 
 
 app = create_app()

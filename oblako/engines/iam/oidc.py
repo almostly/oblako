@@ -141,15 +141,23 @@ def new_issuer_id() -> str:
     return secrets.token_hex(16).upper()
 
 
-def issuer_url(issuer_id: str, region: str) -> str:
-    """Return the EKS issuer URL for an id and region."""
+def issuer_url(issuer_id: str, region: str, base: str | None = None) -> str:
+    """Return an issuer URL: EKS's form, or under ``base`` (``https://localhost:8024``)."""
+    if base:
+        return f"{base.rstrip('/')}/id/{issuer_id}"
     return f"https://oidc.eks.{region}.amazonaws.com/id/{issuer_id}"
 
 
-def create(region: str, issuer_id: str | None = None) -> Issuer:
-    """Create an issuer with a new 2048-bit RSA key (or return it, if it exists)."""
+def create(
+    region: str, issuer_id: str | None = None, base: str | None = None
+) -> Issuer:
+    """Create an issuer with a new 2048-bit RSA key (or return it, if it exists).
+
+    The URL has EKS's form unless ``base`` is given: an issuer under an address
+    oblako serves can be fetched, by Terraform's ``tls_certificate`` or eksctl.
+    """
     issuer_id = issuer_id or new_issuer_id()
-    url = issuer_url(issuer_id, region)
+    url = issuer_url(issuer_id, region, base)
     existing = find(url)
     if existing is not None:
         return existing
@@ -185,6 +193,11 @@ def all_issuers() -> list[Issuer]:
             continue
         found.append(Issuer(url, meta.parent))
     return found
+
+
+def by_id(issuer_id: str) -> Issuer | None:
+    """Return the issuer with this id, whatever its URL."""
+    return next((i for i in all_issuers() if i.id == issuer_id), None)
 
 
 def find(url: str) -> Issuer | None:

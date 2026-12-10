@@ -45,9 +45,10 @@ def _client(service, endpoint):
     )
 
 
-@pytest.fixture(scope="module")
-def cluster():
-    """A kind-backed EKS cluster, deleted afterwards."""
+@pytest.fixture(scope="module", params=["eks", "local"])
+def cluster(request):
+    """A kind-backed EKS cluster, deleted afterwards: once with an issuer in EKS's
+    form, once with one oblako serves (the ``oblako:oidc-issuer`` tag)."""
     from oblako.engines import host
 
     host.start("iam-gateway")
@@ -58,6 +59,7 @@ def cluster():
         name=name,
         roleArn="arn:aws:iam::123456789012:role/eks",
         resourcesVpcConfig={},
+        tags={"oblako:oidc-issuer": request.param},
     )["cluster"]
     assert created["status"] == "CREATING"
     eks.get_waiter("cluster_active").wait(
@@ -83,11 +85,28 @@ def _kubectl(cluster_name: str, *args, **kw):
 def test_cluster_reports_the_real_endpoint_and_issuer(cluster):
     assert cluster["status"] == "ACTIVE"
     assert cluster["endpoint"].startswith("https://127.0.0.1:")
-    assert cluster["identity"]["oidc"]["issuer"].startswith(
-        "https://oidc.eks.us-east-1.amazonaws.com/id/"
-    )
+    issuer = cluster["identity"]["oidc"]["issuer"]
+    if cluster["tags"].get("oblako:oidc-issuer") == "local":
+        assert issuer.startswith("https://localhost:8024/id/")
+    else:
+        assert issuer.startswith("https://oidc.eks.us-east-1.amazonaws.com/id/")
     nodes = _kubectl(cluster["name"], "get", "nodes", "-o", "name").stdout
     assert "control-plane" in nodes
+
+
+def test_local_issuer_is_fetchable_over_verified_https(cluster):
+    if cluster["tags"].get("oblako:oidc-issuer") != "local":
+        pytest.skip("only a local issuer is served")
+    import httpx
+
+    from oblako.engines.eks_control import webhook
+
+    issuer = cluster["identity"]["oidc"]["issuer"]
+    ca = str(webhook.tls_dir() / "ca.crt")
+    doc = httpx.get(f"{issuer}/.well-known/openid-configuration", verify=ca).json()
+    assert doc["issuer"] == issuer
+    keys = httpx.get(doc["jwks_uri"], verify=ca).json()["keys"]
+    assert keys and keys[0]["alg"] == "RS256"
 
 
 @pytest.fixture

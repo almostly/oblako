@@ -100,4 +100,37 @@ def test_certificate_is_reissued_for_a_new_host_address(tmp_path, monkeypatch):
     assert not webhook._covers(cert, "172.17.0.1")
     cert, _, ca_linux = webhook.ensure_tls("172.17.0.1")
     assert webhook._covers(cert, "172.17.0.1")
-    assert ca_linux != ca_desktop
+    # the CA is kept, so clusters registered before still trust the webhook
+    assert ca_linux == ca_desktop
+
+
+def test_served_certificate_carries_its_ca(tmp_path, monkeypatch):
+    monkeypatch.setenv("OBLAKO_EKS_DIR", str(tmp_path))
+    cert, _, ca = webhook.ensure_tls("host.docker.internal")
+    assert cert.read_bytes().endswith(ca)
+
+
+def test_certificate_passes_strict_verification(tmp_path, monkeypatch):
+    """Python 3.13's default context is strict (Authority Key Identifier, key usage)."""
+    import socket
+    import ssl
+    import threading
+
+    monkeypatch.setenv("OBLAKO_EKS_DIR", str(tmp_path))
+    cert, key, _ = webhook.ensure_tls("host.docker.internal")
+    server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server_ctx.load_cert_chain(cert, key)
+    listener = socket.create_server(("127.0.0.1", 0))
+    port = listener.getsockname()[1]
+
+    def serve():
+        conn, _ = listener.accept()
+        with server_ctx.wrap_socket(conn, server_side=True):
+            pass
+
+    threading.Thread(target=serve, daemon=True).start()
+    client_ctx = ssl.create_default_context(cafile=str(webhook.tls_dir() / "ca.crt"))
+    with socket.create_connection(("127.0.0.1", port)) as raw:
+        with client_ctx.wrap_socket(raw, server_hostname="localhost") as tls:
+            assert tls.version()
+    listener.close()

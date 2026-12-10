@@ -100,7 +100,7 @@ How it works:
   cluster's real status, the API server's endpoint and CA, and the issuer.
   `DeleteCluster` deletes the kind cluster and the key.
 - **The webhook.** oblako serves a mutating admission webhook from this
-  machine over HTTPS on 8024. It makes the same changes as EKS's
+  machine over HTTPS on 8024, where it also serves local issuers. It makes the same changes as EKS's
   `amazon-eks-pod-identity-webhook`, honoring the `audience`,
   `token-expiration` and `sts-regional-endpoints` annotations. It also sets
   `AWS_ENDPOINT_URL` to the gateway, unless the pod sets it itself. Like EKS's,
@@ -110,6 +110,38 @@ How it works:
   expiry. It then requires an IAM OIDC provider registered for the issuer,
   with the token's audience among its client IDs. Last, it checks the role's
   trust policy, with `<issuer>:sub` and `<issuer>:aud` as condition keys.
+
+## An issuer tools can fetch
+
+By default a cluster's issuer has EKS's form, which oblako never fetches. Tools
+that do fetch the issuer, such as Terraform's `data "tls_certificate"` (for the
+provider's thumbprint) or `eksctl utils associate-iam-oidc-provider`, would then
+go to AWS. For those, put the issuer on oblako. Either tag the cluster with
+`oblako:oidc-issuer` = `local`, or set `OBLAKO_OIDC_ISSUER=local` for the EKS
+engine:
+
+```bash
+aws eks create-cluster --name demo --role-arn arn:aws:iam::123456789012:role/eks \
+  --resources-vpc-config '{}' --tags oblako:oidc-issuer=local
+# identity.oidc.issuer: https://localhost:8024/id/<ID>
+```
+
+The EKS engine serves the issuer's discovery document and keys over HTTPS on
+8024, with a certificate from its own CA, `~/.oblako/eks/webhook/ca.crt`. The
+chain it serves starts with that CA, as EKS's issuer chain starts with its root.
+A client has to trust the CA. For a Go tool on Linux, such as Terraform or
+eksctl, set `SSL_CERT_FILE` to it. On macOS, add it to the keychain yourself:
+
+```bash
+sudo security add-trusted-cert -d -r trustRoot \
+  -k /Library/Keychains/System.keychain ~/.oblako/eks/webhook/ca.crt
+```
+
+Alternatively, Terraform's `tls_certificate` takes `verify_chain = false`.
+
+The IAM OIDC provider and the trust policy's condition keys then use
+`localhost:8024/id/<ID>` (`localhost:8024/id/<ID>:sub`) instead of
+`oidc.eks.<region>.amazonaws.com/id/<ID>`.
 
 Clusters reach the gateway and the webhook on `host.docker.internal` under
 Docker Desktop, and on the docker bridge's gateway under other Docker engines.

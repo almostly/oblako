@@ -269,7 +269,7 @@ def _oidc_document(path: str) -> Response | None:
     parts = path.strip("/").split("/")
     if len(parts) < 3 or parts[0] != "id":
         return None
-    match = next((i for i in oidc.all_issuers() if i.id == parts[1]), None)
+    match = oidc.by_id(parts[1])
     if match is None:
         return None
     tail = "/".join(parts[2:])

@@ -82,6 +82,43 @@ def load(name: str) -> Cluster | None:
         return None
 
 
+ISSUER_TAG = "oblako:oidc-issuer"
+
+
+def issuer_base(tags: dict | None) -> str | None:
+    """Return where a new cluster's issuer lives: None for EKS's form, or a base URL.
+
+    The ``oblako:oidc-issuer`` tag on CreateCluster chooses, then the
+    ``OBLAKO_OIDC_ISSUER`` variable: ``eks`` (the default) gives
+    ``https://oidc.eks.<region>.amazonaws.com/id/<ID>``, which oblako verifies
+    tokens against without fetching it; ``local`` gives
+    ``https://localhost:8024/id/<ID>``, served by the EKS engine, so tools that
+    fetch the issuer work.
+    """
+    from oblako import ports
+
+    choice = (
+        (tags or {}).get(ISSUER_TAG) or os.environ.get("OBLAKO_OIDC_ISSUER") or "eks"
+    )
+    choice = choice.strip().lower()
+    if choice == "local":
+        return f"https://localhost:{ports.EKS_WEBHOOK}"
+    if choice != "eks":
+        raise ValueError(
+            f"{ISSUER_TAG} / OBLAKO_OIDC_ISSUER must be 'eks' or 'local', not {choice!r}"
+        )
+    return None
+
+
+def all_clusters() -> list[Cluster]:
+    """Return every cluster oblako has state for."""
+    root = state_dir()
+    if not root.is_dir():
+        return []
+    found = (load(path.parent.name) for path in sorted(root.glob("*/cluster.json")))
+    return [c for c in found if c is not None]
+
+
 def kind_binary() -> str:
     """Return the kind executable, or raise if it isn't installed."""
     found = os.environ.get("OBLAKO_KIND") or shutil.which("kind")
@@ -182,13 +219,17 @@ def _provision(cluster: Cluster, on_ready) -> None:
     cluster.save()
 
 
-def create(name: str, region: str, on_ready) -> Cluster:
-    """Record a new cluster and start its kind cluster in the background."""
+def create(name: str, region: str, on_ready, issuer_base: str | None = None) -> Cluster:
+    """Record a new cluster and start its kind cluster in the background.
+
+    ``issuer_base`` puts the cluster's OIDC issuer under an address oblako serves
+    (see :func:`issuer_base`); without it the issuer has EKS's form.
+    """
     with _lock:
         existing = load(name)
         if existing is not None and existing.status != "FAILED":
             return existing
-        issuer = oidc.create(region)
+        issuer = oidc.create(region, base=issuer_base)
         cluster = Cluster(name=name, region=region, issuer=issuer.url)
         cluster.save()
         thread = threading.Thread(

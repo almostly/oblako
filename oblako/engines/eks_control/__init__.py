@@ -46,6 +46,23 @@ def _serve(app, port: int, name: str, **tls) -> None:
     _servers[port] = server
 
 
+def _reregister() -> None:
+    """Register the webhook again in every active cluster.
+
+    Its certificate may have been issued again since (a new host address), and a
+    cluster made by an older oblako may name another URL for it.
+    """
+    from . import clusters, webhook
+
+    for cluster in clusters.all_clusters():
+        if cluster.status != "ACTIVE":
+            continue
+        try:
+            webhook.register(cluster)
+        except Exception:
+            pass  # the kind cluster is gone or stopped: nothing to update
+
+
 def start_in_thread(port: int = DEFAULT_PORT, webhook_port: int | None = None) -> str:
     """Start the EKS proxy and the pod identity webhook (idempotent). Returns the URL."""
     from . import webhook
@@ -66,6 +83,7 @@ def start_in_thread(port: int = DEFAULT_PORT, webhook_port: int | None = None) -
             ssl_keyfile=str(key),
         )
         _serve(create_app(), port, "eks_control")
+        threading.Thread(target=_reregister, daemon=True).start()
     deadline = time.time() + 10
     while time.time() < deadline:
         if is_running(port):

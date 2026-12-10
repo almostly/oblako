@@ -27,7 +27,7 @@ from pathlib import Path
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.x509.oid import NameOID
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from oblako import ports
 
@@ -68,7 +68,7 @@ def host_address() -> str:
 
 
 def tls_dir() -> Path:
-    """Return the directory holding the webhook's CA and certificate."""
+    """Return the directory holding the HTTPS endpoint's CA (``ca.crt``) and certificate."""
     return clusters.state_dir() / "webhook"
 
 
@@ -87,13 +87,77 @@ def _names(host: str) -> list[x509.GeneralName]:
 
 
 def _covers(cert_file: Path, host: str) -> bool:
-    """Whether an existing certificate is valid for ``host``."""
+    """Whether an existing certificate is valid for ``host``, and strict verifiers accept it."""
     cert = x509.load_pem_x509_certificate(cert_file.read_bytes())
+    try:  # issued before oblako added the identifiers strict verifiers require
+        cert.extensions.get_extension_for_class(x509.AuthorityKeyIdentifier)
+    except x509.ExtensionNotFound:
+        return False
     san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
     try:
         return ipaddress.ip_address(host) in san.get_values_for_type(x509.IPAddress)
     except ValueError:
         return host in san.get_values_for_type(x509.DNSName)
+
+
+def _certificate_authority(directory: Path, now: dt.datetime):
+    """Return the CA and its key, made once and kept (``ca.crt``, ``ca.key``).
+
+    Keeping it means a new server certificate (another host address) doesn't
+    change the ``caBundle`` clusters already hold.
+    """
+    ca_file, ca_key_file = directory / "ca.crt", directory / "ca.key"
+    if ca_file.exists() and ca_key_file.exists():
+        ca = x509.load_pem_x509_certificate(ca_file.read_bytes())
+        ca_key = serialization.load_pem_private_key(
+            ca_key_file.read_bytes(), password=None
+        )
+        try:
+            ca.extensions.get_extension_for_class(x509.SubjectKeyIdentifier)
+            return ca, ca_key
+        except x509.ExtensionNotFound:
+            pass  # made before oblako added it: make a new one
+    ca_key = ec.generate_private_key(ec.SECP256R1())
+    ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "oblako EKS CA")])
+    ca = (
+        x509.CertificateBuilder()
+        .subject_name(ca_name)
+        .issuer_name(ca_name)
+        .public_key(ca_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - dt.timedelta(minutes=5))
+        .not_valid_after(now + dt.timedelta(days=3650))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+        .add_extension(
+            x509.KeyUsage(
+                digital_signature=False,
+                content_commitment=False,
+                key_encipherment=False,
+                data_encipherment=False,
+                key_agreement=False,
+                key_cert_sign=True,
+                crl_sign=True,
+                encipher_only=False,
+                decipher_only=False,
+            ),
+            critical=True,
+        )
+        .add_extension(
+            x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key()),
+            critical=False,
+        )
+        .sign(ca_key, hashes.SHA256())
+    )
+    ca_key_file.write_bytes(
+        ca_key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    ca_key_file.chmod(0o600)
+    ca_file.write_bytes(ca.public_bytes(serialization.Encoding.PEM))
+    return ca, ca_key
 
 
 def ensure_tls(host: str | None = None) -> tuple[Path, Path, bytes]:
@@ -115,24 +179,14 @@ def ensure_tls(host: str | None = None) -> tuple[Path, Path, bytes]:
         and key_file.exists()
         and ca_file.exists()
         and _covers(cert_file, host)
+        and cert_file.read_bytes().count(b"BEGIN CERTIFICATE") == 2  # with its CA
     ):
         return cert_file, key_file, ca_file.read_bytes()
     directory.mkdir(parents=True, exist_ok=True)
     directory.chmod(0o700)
     now = dt.datetime.now(dt.timezone.utc)
-    ca_key = ec.generate_private_key(ec.SECP256R1())
-    ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "oblako webhook CA")])
-    ca = (
-        x509.CertificateBuilder()
-        .subject_name(ca_name)
-        .issuer_name(ca_name)
-        .public_key(ca_key.public_key())
-        .serial_number(x509.random_serial_number())
-        .not_valid_before(now - dt.timedelta(minutes=5))
-        .not_valid_after(now + dt.timedelta(days=3650))
-        .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
-        .sign(ca_key, hashes.SHA256())
-    )
+    ca, ca_key = _certificate_authority(directory, now)
+    ca_name = ca.subject
     key = ec.generate_private_key(ec.SECP256R1())
     cert = (
         x509.CertificateBuilder()
@@ -146,6 +200,28 @@ def ensure_tls(host: str | None = None) -> tuple[Path, Path, bytes]:
             x509.SubjectAlternativeName(_names(host)),
             critical=False,
         )
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .add_extension(
+            x509.KeyUsage(
+                digital_signature=True,
+                content_commitment=False,
+                key_encipherment=False,
+                data_encipherment=False,
+                key_agreement=False,
+                key_cert_sign=False,
+                crl_sign=False,
+                encipher_only=False,
+                decipher_only=False,
+            ),
+            critical=True,
+        )
+        .add_extension(
+            x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False
+        )
+        .add_extension(
+            x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()),
+            critical=False,
+        )
         .sign(ca_key, hashes.SHA256())
     )
     key_file.write_bytes(
@@ -156,9 +232,9 @@ def ensure_tls(host: str | None = None) -> tuple[Path, Path, bytes]:
         )
     )
     key_file.chmod(0o600)
-    cert_file.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
     ca_pem = ca.public_bytes(serialization.Encoding.PEM)
-    ca_file.write_bytes(ca_pem)
+    # the chain, so a client that reads it (Terraform's tls_certificate) sees the CA
+    cert_file.write_bytes(cert.public_bytes(serialization.Encoding.PEM) + ca_pem)
     return cert_file, key_file, ca_pem
 
 
