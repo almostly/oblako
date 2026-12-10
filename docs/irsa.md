@@ -103,7 +103,10 @@ How it works:
   machine over HTTPS on 8024, where it also serves local issuers. It makes the same changes as EKS's
   `amazon-eks-pod-identity-webhook`, honoring the `audience`,
   `token-expiration` and `sts-regional-endpoints` annotations. It also sets
-  `AWS_ENDPOINT_URL` to the gateway, unless the pod sets it itself. Like EKS's,
+  `AWS_ENDPOINT_URL` to the gateway, unless the pod sets it itself, and
+  `AWS_ENDPOINT_URL_STS` with it: the AWS SDK for Go v2 asks STS for web
+  identity credentials before it reads `AWS_ENDPOINT_URL`, so without it Go
+  programs (Karpenter, the AWS Load Balancer Controller) would call AWS's STS. Like EKS's,
   the webhook fails open: pods still start when oblako isn't running, without
   credentials.
 - **STS.** `AssumeRoleWithWebIdentity` checks the token's signature and
@@ -199,5 +202,5 @@ without IAM.
   nearest Kubernetes role (`cluster-admin`, `admin`, `edit`, `view`), so the
   permissions are Kubernetes' versions of those, not EKS's exact lists.
 - Access entries of type `EC2_LINUX`, `FARGATE_LINUX` and the other node types.
-- A cluster is a single kind node. `CreateNodegroup` is recorded in moto and
-  adds no nodes.
+- Nodes: a cluster starts with its control-plane node; node groups and
+  Karpenter add EC2 instances as nodes ([EKS nodes and Karpenter](eks-nodes.md)).

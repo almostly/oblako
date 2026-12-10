@@ -76,6 +76,8 @@ _KUBERNETES_FILES = {
     "tests/services/test_k8s_backend.py",
     "tests/eks/test_eks_irsa.py",
     "tests/eks/test_eks_kubectl_iam.py",
+    "tests/eks/test_eks_nodes_kind.py",
+    "tests/eks/test_eks_karpenter.py",
 }
 
 

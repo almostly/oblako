@@ -32,9 +32,13 @@ from starlette.routing import Route
 
 from oblako import config, ports
 
-from . import access, authenticator, clusters, webhook
+from . import access, authenticator, clusters, nodes, webhook
 
 _CLUSTER_PATH = re.compile(r"^/clusters/([^/]+)/?$")
+# node-group calls after which the group's instances are brought to its size
+_NODEGROUP_PATH = re.compile(
+    r"^/clusters/([^/]+)/node-groups(?:/([^/]+)(/update-config)?)?/?$"
+)
 
 
 def _moto_url() -> str:
@@ -227,6 +231,11 @@ async def handle(request: Request) -> Response:
             document["cluster"] = _describe(cluster, moto_cluster)
         return _json(upstream, document)
 
+    group = _NODEGROUP_PATH.match(path)
+    if group and method in ("POST", "DELETE"):
+        _scale_later(group, method, upstream)
+        return _json(upstream)
+
     match = _CLUSTER_PATH.match(path)
     if match and method == "GET":
         document = upstream.json()
@@ -247,6 +256,24 @@ async def handle(request: Request) -> Response:
             )
         return _json(upstream, document)
     return _json(upstream)
+
+
+def _scale_later(group: re.Match, method: str, upstream: httpx.Response) -> None:
+    """After moto records a node-group change, launch or end its instances."""
+    cluster = clusters.load(group.group(1))
+    if cluster is None:
+        return
+    name = group.group(2)
+    if name is None:  # CreateNodegroup: the name is in moto's answer
+        name = (upstream.json().get("nodegroup") or {}).get("nodegroupName")
+    elif not group.group(3) and method != "DELETE":
+        return
+    if name:
+        threading.Thread(
+            target=nodes.scale_nodegroup,
+            args=(cluster, name, method == "DELETE"),
+            daemon=True,
+        ).start()
 
 
 def _create(name, region, base, request_body, creator) -> clusters.Cluster:

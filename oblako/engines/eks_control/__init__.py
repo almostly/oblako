@@ -10,6 +10,7 @@ the kind clusters call. Needs kind and kubectl.
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 
@@ -86,6 +87,10 @@ def start_in_thread(port: int = DEFAULT_PORT, webhook_port: int | None = None) -
         )
         _serve(create_app(), port, "eks_control")
         threading.Thread(target=_reregister, daemon=True).start()
+        if os.environ.get("OBLAKO_EKS_NODES", "1") != "0":
+            from . import nodes
+
+            nodes.start()  # EC2 instances tagged for a cluster join it as nodes
     deadline = time.time() + 10
     while time.time() < deadline:
         if is_running(port):

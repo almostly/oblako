@@ -25,6 +25,7 @@ service on one endpoint, routed by the service in the signature).
 from __future__ import annotations
 
 import os
+import sys
 import time
 from typing import Iterable
 from urllib.parse import parse_qsl
@@ -259,6 +260,12 @@ async def _sts_call(name: str, call, *args) -> Response:
     try:
         return _xml_response(await run_in_threadpool(call, *args))
     except sts.StsError as err:
+        # the client only sees the code; the log says why, as CloudTrail would
+        print(
+            f"oblako iam_gateway: {name} refused: {err.code}: {err.message}",
+            file=sys.stderr,
+            flush=True,
+        )
         return Response(
             sts.error_xml(err.code, err.message), err.status, media_type="text/xml"
         )
