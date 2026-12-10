@@ -11,6 +11,18 @@ versioned entries below.
 
 ## Unreleased
 
+### Added
+
+- **IAM gateway** (`oblako up iam-gateway`, 8019): an opt-in endpoint for every service that checks SigV4 signatures and enforces a role session's identity policies before forwarding to oblako. Its STS answers `AssumeRoleWithWebIdentity` (the token checked against an oblako OIDC issuer and the IAM provider registered for it, then the role's trust policy), `AssumeRole` and `GetCallerIdentity`. See [IAM enforcement and IRSA](https://oblako-sdk.almostly.ai/irsa.html)
+- **IAM**: the policy evaluator checks `Condition` blocks (String, Arn, Bool, Null, Numeric, Date and IpAddress operators, `IfExists`, `ForAnyValue`/`ForAllValues`), `NotAction`, `NotResource` and policy variables, and evaluates trust policies for Federated and Service principals
+- **EKS** (`oblako up eks`, 8023): `CreateCluster` starts a kind cluster that signs service-account tokens with its own OIDC issuer; `DescribeCluster` reports the real status, endpoint, CA and `identity.oidc.issuer`. A pod identity webhook (8024) gives pods whose service account has `eks.amazonaws.com/role-arn` their token and role, as on EKS, with `AWS_ENDPOINT_URL` at the IAM gateway
+- **EKS**: a cluster tagged `oblako:oidc-issuer=local` (or every cluster, with `OBLAKO_OIDC_ISSUER=local`) gets an issuer oblako serves, `https://localhost:8024/id/<ID>`, with its discovery document and keys over HTTPS, so Terraform's `tls_certificate` and eksctl can fetch it
+
+### Changed
+
+- **IAM**: resource ARNs in policies match case-sensitively, and `[` `]` are literal, as in IAM
+- **Profile**: the `eks` endpoint is the EKS engine (8023), not moto
+
 ## v0.7.9 (2026-11-29)
 
 Security fixes: other machines and web pages can no longer reach oblako's dashboard

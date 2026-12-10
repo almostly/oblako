@@ -56,6 +56,7 @@ _INTEGRATION_FILES = {
     "tests/redshift/test_redshift_iceberg.py",
     "tests/redshift/test_redshift_awswrangler.py",
     "tests/stepfunctions/test_stepfunctions.py",
+    "tests/iam/test_gateway_irsa.py",
     "tests/services/test_ec2.py",
     "tests/services/test_kinesis_streams.py",
     "tests/services/test_athena.py",
@@ -73,6 +74,7 @@ _CLUSTER_FILES = {
 
 _KUBERNETES_FILES = {
     "tests/services/test_k8s_backend.py",
+    "tests/eks/test_eks_irsa.py",
 }
 
 

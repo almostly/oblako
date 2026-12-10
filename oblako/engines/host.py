@@ -50,6 +50,10 @@ ENGINES: dict[str, tuple[str, int]] = {
     "ecs-metadata": ("ecs_metadata", ports.ECS_METADATA),
     # tagging + Inventory behind :9000; `oblako up s3` starts it with S3Proxy
     "s3-ext": ("s3_ext", ports.S3_EXT),
+    # STS with web identity, and IAM enforced on the sessions it issues
+    "iam-gateway": ("iam_gateway", ports.IAM_GATEWAY),
+    # clusters on kind with IRSA; the profile's eks endpoint points here
+    "eks": ("eks_control", ports.EKS_CONTROL),
 }
 
 
