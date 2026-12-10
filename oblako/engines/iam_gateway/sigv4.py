@@ -211,11 +211,31 @@ def signature(secret: str, cred: Credential, canonical: str) -> str:
     return hmac.new(key, string_to_sign.encode(), hashlib.sha256).hexdigest()
 
 
-def payload_hash(headers: dict[str, list[str]], body: bytes, cred: Credential) -> str:
-    """Return the payload hash the client signed, checking it against the body."""
+def payload_hashes(
+    headers: dict[str, list[str]], body: bytes, cred: Credential
+) -> list[str]:
+    """Return the payload hashes the client may have signed, checking a declared one.
+
+    A presigned URL with no declared hash was signed over ``UNSIGNED-PAYLOAD``
+    (S3, and some SDKs for every service) or over the body's hash (botocore for
+    services other than S3); either binds the same request, so both are tried.
+    """
     declared = (headers.get("x-amz-content-sha256") or [None])[0]
     if cred.presigned:
-        return declared or UNSIGNED_PAYLOAD
+        if declared:
+            return [declared]
+        body_hash = hashlib.sha256(body).hexdigest()
+        if cred.service in _RAW_PATH_SERVICES:
+            return [UNSIGNED_PAYLOAD, body_hash]
+        return [body_hash, UNSIGNED_PAYLOAD]
+    return [payload_hash(headers, body, cred)]
+
+
+def payload_hash(headers: dict[str, list[str]], body: bytes, cred: Credential) -> str:
+    """Return the payload hash a header-signed request signed, checking it against the body."""
+    declared = (headers.get("x-amz-content-sha256") or [None])[0]
+    if cred.presigned:
+        return payload_hashes(headers, body, cred)[0]
     if declared is None:
         return hashlib.sha256(body).hexdigest()
     if declared == UNSIGNED_PAYLOAD or declared.startswith("STREAMING-"):
@@ -265,13 +285,14 @@ def verify(
 ) -> None:
     """Raise :class:`SignatureError` unless the request was signed with ``secret``."""
     check_time(cred)
-    canonical = canonical_request(
-        method, raw_path, raw_query, headers, cred, payload_hash(headers, body, cred)
-    )
-    expected = signature(secret, cred, canonical)
-    if not hmac.compare_digest(expected, cred.signature):
-        raise SignatureError(
-            "SignatureDoesNotMatch",
-            "The request signature we calculated does not match the signature you "
-            "provided. Check your AWS Secret Access Key and signing method.",
+    for candidate in payload_hashes(headers, body, cred):
+        canonical = canonical_request(
+            method, raw_path, raw_query, headers, cred, candidate
         )
+        if hmac.compare_digest(signature(secret, cred, canonical), cred.signature):
+            return
+    raise SignatureError(
+        "SignatureDoesNotMatch",
+        "The request signature we calculated does not match the signature you "
+        "provided. Check your AWS Secret Access Key and signing method.",
+    )

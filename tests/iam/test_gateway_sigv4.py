@@ -81,3 +81,15 @@ def test_presigned_url():
 
 def test_unsigned_request_parses_to_none():
     assert sigv4.parse({"host": ["x"]}, "Action=AssumeRoleWithWebIdentity") is None
+
+
+def test_presigned_non_s3_url_signs_the_empty_body():
+    """botocore presigns services other than S3 over the empty body's hash."""
+    from botocore.auth import SigV4QueryAuth
+
+    req = AWSRequest(
+        method="GET",
+        url="http://localhost:8019/?Action=GetCallerIdentity&Version=2011-06-15",
+    )
+    SigV4QueryAuth(CREDS, "sts", "us-east-1", expires=60).add_auth(req)
+    assert _check(req).presigned

@@ -47,18 +47,20 @@ def _serve(app, port: int, name: str, **tls) -> None:
 
 
 def _reregister() -> None:
-    """Register the webhook again in every active cluster.
+    """Register the webhook again in every active cluster, and rebind access policies.
 
     Its certificate may have been issued again since (a new host address), and a
-    cluster made by an older oblako may name another URL for it.
+    cluster made by an older oblako may name another URL for it. Namespace-scoped
+    access policies are bound in namespaces created since.
     """
-    from . import clusters, webhook
+    from . import access, clusters, webhook
 
     for cluster in clusters.all_clusters():
         if cluster.status != "ACTIVE":
             continue
         try:
             webhook.register(cluster)
+            access.sync_bindings(cluster)
         except Exception:
             pass  # the kind cluster is gone or stopped: nothing to update
 

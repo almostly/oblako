@@ -130,8 +130,48 @@ def kind_binary() -> str:
     return found
 
 
+AUTHN_DIR = "/etc/kubernetes/oblako"  # in the node and the API server's pod
+
+
+def authn_config(cluster: Cluster, host: str, port: int, ca_pem: bytes) -> dict:
+    """Return the API server's token webhook configuration (a kubeconfig).
+
+    The API server sends every bearer token it can't check itself (not a
+    service-account token) to oblako's authenticator, which accepts
+    ``aws eks get-token`` tokens (see ``authenticator`` and ``access``).
+    """
+    import base64
+
+    return {
+        "apiVersion": "v1",
+        "kind": "Config",
+        "clusters": [
+            {
+                "name": "oblako",
+                "cluster": {
+                    "server": f"https://{host}:{port}/authenticate/{cluster.name}",
+                    "certificate-authority-data": base64.b64encode(ca_pem).decode(),
+                },
+            }
+        ],
+        "users": [{"name": "kube-apiserver", "user": {}}],
+        "contexts": [
+            {
+                "name": "oblako",
+                "context": {"cluster": "oblako", "user": "kube-apiserver"},
+            }
+        ],
+        "current-context": "oblako",
+    }
+
+
 def kind_config(cluster: Cluster, issuer: oidc.Issuer) -> dict:
-    """Return the kind configuration that makes the API server use the issuer's key."""
+    """Return the kind configuration for an EKS cluster.
+
+    The API server signs service-account tokens with the issuer's key, and sends
+    other bearer tokens to oblako's authenticator (``authn/authn.yaml`` in the
+    cluster's directory, mounted into the node and the API server's pod).
+    """
     return {
         "kind": "Cluster",
         "apiVersion": "kind.x-k8s.io/v1alpha4",
@@ -149,6 +189,11 @@ def kind_config(cluster: Cluster, issuer: oidc.Issuer) -> dict:
                         "containerPath": "/etc/kubernetes/pki/sa.pub",
                         "readOnly": True,
                     },
+                    {
+                        "hostPath": str(cluster.directory / "authn"),
+                        "containerPath": AUTHN_DIR,
+                        "readOnly": True,
+                    },
                 ],
                 "labels": {
                     "eks.amazonaws.com/cluster": cluster.name,
@@ -159,7 +204,24 @@ def kind_config(cluster: Cluster, issuer: oidc.Issuer) -> dict:
             yaml.safe_dump(
                 {
                     "kind": "ClusterConfiguration",
-                    "apiServer": {"extraArgs": {"service-account-issuer": issuer.url}},
+                    "apiServer": {
+                        "extraArgs": {
+                            "service-account-issuer": issuer.url,
+                            "authentication-token-webhook-config-file": (
+                                f"{AUTHN_DIR}/authn.yaml"
+                            ),
+                            "authentication-token-webhook-version": "v1",
+                        },
+                        "extraVolumes": [
+                            {
+                                "name": "oblako-authn",
+                                "hostPath": AUTHN_DIR,
+                                "mountPath": AUTHN_DIR,
+                                "readOnly": True,
+                                "pathType": "Directory",
+                            }
+                        ],
+                    },
                 }
             )
         ],
@@ -190,6 +252,17 @@ def _provision(cluster: Cluster, on_ready) -> None:
         issuer = oidc.find(cluster.issuer)
         if issuer is None:
             raise RuntimeError(f"no key for issuer {cluster.issuer}")
+        from oblako import ports
+
+        from . import webhook
+
+        host = webhook.host_address()
+        _, _, ca_pem = webhook.ensure_tls(host)
+        authn = cluster.directory / "authn"
+        authn.mkdir(parents=True, exist_ok=True)
+        (authn / "authn.yaml").write_text(
+            yaml.safe_dump(authn_config(cluster, host, ports.EKS_WEBHOOK, ca_pem))
+        )
         config_file = cluster.directory / "kind.yaml"
         config_file.write_text(yaml.safe_dump(kind_config(cluster, issuer)))
         _run(
