@@ -65,6 +65,7 @@ quickstart
 architecture
 services
 security
+irsa
 dashboard
 runtimes
 api

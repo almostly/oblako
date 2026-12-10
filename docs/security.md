@@ -1,9 +1,11 @@
 # Security model
 
-oblako runs AWS's data engines on your machine for development and tests. It
-doesn't authenticate or authorize requests, so a test that expects
-`AccessDenied` passes against AWS and fails against oblako. Test permissions
-against an AWS account.
+oblako runs AWS's data engines on your machine for development and tests. Its
+endpoints don't authenticate or authorize requests, so a test that expects
+`AccessDenied` passes against AWS and fails against oblako. The exception is
+the opt-in IAM gateway (see [IAM enforcement and IRSA](irsa.md)), which checks
+signatures and identity policies for the credentials its STS issues. For
+anything it doesn't check, test permissions against an AWS account.
 
 ## What oblako protects
 
@@ -31,8 +33,8 @@ machines and other web pages from reaching it:
 
 | Area | On AWS | On oblako |
 |---|---|---|
-| Credentials | Requests must be signed (SigV4) with valid keys. | Any keys are accepted; signatures aren't checked. |
-| IAM policies | Every request is checked against identity and resource policies. | Not checked. The IAM simulator (`evaluate`, `can_assume`) ignores `Condition`, `NotAction`, `NotResource`, policy variables and permissions boundaries, so it can return `Allow` where AWS denies. |
+| Credentials | Requests must be signed (SigV4) with valid keys. | Any keys are accepted; signatures aren't checked. Through the IAM gateway (8019), only its STS sessions and the `oblako` profile's keys are accepted, and signatures are checked. |
+| IAM policies | Every request is checked against identity and resource policies. | Not checked. Through the IAM gateway, a role session's identity policies are enforced, with `Condition`, `NotAction`, `NotResource` and policy variables; resource policies, permissions boundaries, SCPs and session policies are not. |
 | S3 bucket policies | Enforced. | Stored and returned, not enforced. |
 | KMS, Secrets Manager | Key policies and IAM control `Decrypt` and `GetSecretValue`. | Served by moto without authorization. |
 | RDS Data API | `secretArn` and `resourceArn` select the credentials and cluster, and IAM controls the call. | Both are ignored; statements run with oblako's database login. |
