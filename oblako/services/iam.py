@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 
-from oblako.engines.iam import evaluator
+from oblako.engines.iam import evaluator, policies
 from .boto import BotoService
 from .moto import MotoService
 
@@ -58,48 +58,9 @@ class IamService(BotoService):
         """Attach a managed policy to a user."""
         self.get_client().attach_user_policy(UserName=user_name, PolicyArn=policy_arn)
 
-    @staticmethod
-    def _statements(document) -> list:
-        """Return a policy document's statements as a list."""
-        if isinstance(document, dict):
-            stmts = document.get("Statement", [])
-            return stmts if isinstance(stmts, list) else [stmts]
-        return []
-
     def gather_statements(self, principal_arn: str) -> list:
         """Collect all identity-policy statements (managed + inline) for a user/role ARN."""
-        iam = self.get_client()
-        name = principal_arn.split("/")[-1]
-        is_role = ":role/" in principal_arn
-        if is_role:
-            attached = iam.list_attached_role_policies(RoleName=name)[
-                "AttachedPolicies"
-            ]
-            inline_names = iam.list_role_policies(RoleName=name)["PolicyNames"]
-            inline = [
-                iam.get_role_policy(RoleName=name, PolicyName=p)["PolicyDocument"]
-                for p in inline_names
-            ]
-        else:
-            attached = iam.list_attached_user_policies(UserName=name)[
-                "AttachedPolicies"
-            ]
-            inline_names = iam.list_user_policies(UserName=name)["PolicyNames"]
-            inline = [
-                iam.get_user_policy(UserName=name, PolicyName=p)["PolicyDocument"]
-                for p in inline_names
-            ]
-        statements: list = []
-        for ap in attached:
-            pol = iam.get_policy(PolicyArn=ap["PolicyArn"])["Policy"]
-            version = iam.get_policy_version(
-                PolicyArn=ap["PolicyArn"],
-                VersionId=pol["DefaultVersionId"],
-            )["PolicyVersion"]
-            statements += self._statements(version["Document"])
-        for doc in inline:
-            statements += self._statements(doc)
-        return statements
+        return policies.gather_statements(self.get_client(), principal_arn)
 
     def authorize(self, principal_arn: str, action: str, resource: str) -> str:
         """Return Allow/Deny/ImplicitDeny for the principal doing action on resource."""
