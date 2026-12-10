@@ -48,6 +48,10 @@ jobs:
             kubernetes:
               - "oblako/services/backends.py"
               - "tests/services/test_k8s_backend.py"
+              - "oblako/engines/eks_control/**"
+              - "oblako/engines/iam_gateway/**"
+              - "oblako/engines/iam/**"
+              - "tests/eks/**"
 
   unit:
     name: lint + unit tests
@@ -221,7 +225,10 @@ jobs:
       # (not just the manifest builder) is exercised end to end.
       - name: Create kind cluster
         uses: helm/kind-action@ef37e7f390d99f746eb8b610417061a60e82a6cc  # v1.14.0
-      - name: Kubernetes backend test
+      # EKS on kind with IRSA needs moto for the EKS, IAM and Secrets Manager state
+      - name: Start moto
+        run: uv run --python 3.12 --extra dev oblako up moto
+      - name: Kubernetes backend and EKS tests
         run: >
           uv run --python 3.12 --extra dev python -m pytest -v
           -m kubernetes

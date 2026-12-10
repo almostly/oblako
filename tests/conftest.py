@@ -74,6 +74,7 @@ _CLUSTER_FILES = {
 
 _KUBERNETES_FILES = {
     "tests/services/test_k8s_backend.py",
+    "tests/eks/test_eks_irsa.py",
 }
 
 

@@ -118,6 +118,10 @@ def irsa(env):
         "provider": provider,
     }
     iam.delete_open_id_connect_provider(OpenIDConnectProviderArn=provider)
+    iam.delete_role_policy(RoleName=f"irsa-reader-{n}", PolicyName="read-app-secrets")
+    iam.delete_role(RoleName=f"irsa-reader-{n}")
+    for arn in (readable, hidden):
+        sm.delete_secret(SecretId=arn, ForceDeleteWithoutRecovery=True)
     oidc.delete(issuer.url)
 
 
