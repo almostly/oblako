@@ -49,7 +49,7 @@ export default function ServicesPage() {
         </Container>
         <Container fitHeight>
           <Box variant="awsui-key-label">Version</Box>
-          <Box variant="awsui-value-large">0.7.9</Box>
+          <Box variant="awsui-value-large">0.8.0</Box>
         </Container>
       </div>
 

@@ -9,7 +9,13 @@ Commits follow `Service(<+|~|->): description`, where `+` = **Added**, `~` =
 **Changed**, `-` = **Removed**. Running `cz bump` turns those commits into the
 versioned entries below.
 
-## Unreleased
+## v0.8.0 (2026-12-11)
+
+IAM is enforced and EKS is real: an opt-in IAM gateway checks signatures and
+holds role sessions to their policies, and an EKS cluster is a kind cluster with
+IRSA, `kubectl` sign-in through IAM, and EC2 instances as nodes for managed node
+groups and Karpenter. See [IAM enforcement and IRSA](https://oblako-sdk.almostly.ai/irsa.html)
+and [EKS nodes and Karpenter](https://oblako-sdk.almostly.ai/eks-nodes.html).
 
 ### Added
 
@@ -19,6 +25,7 @@ versioned entries below.
 - **EKS**: a cluster tagged `oblako:oidc-issuer=local` (or every cluster, with `OBLAKO_OIDC_ISSUER=local`) gets an issuer oblako serves, `https://localhost:8024/id/<ID>`, with its discovery document and keys over HTTPS, so Terraform's `tls_certificate` and eksctl can fetch it
 - **EKS**: `kubectl` signs in with IAM. `aws eks update-kubeconfig` and `aws eks get-token` work: each cluster's API server asks oblako's token webhook who signed the token (the `oblako` profile or a role session from the IAM gateway's STS), then maps the caller through access entries (`CreateAccessEntry`, `AssociateAccessPolicy` and the rest of the API, with access policies bound to Kubernetes' `cluster-admin`, `admin`, `edit` and `view`) or the `aws-auth` ConfigMap, following the cluster's `authenticationMode`
 - **EKS**: EC2 instances tagged for a cluster join it as nodes (a `kindest/node` container per instance, with the AWS provider ID, the instance type and zone labels, and the labels and taints from its user data), and leave when they stop or terminate. Managed node groups launch, scale and delete their instances, and Karpenter provisions and consolidates nodes with `CreateFleet`. See [EKS nodes and Karpenter](https://oblako-sdk.almostly.ai/eks-nodes.html)
+- **Redshift**: `SHA2`, `SHA1` (and `SHA`, `FUNC_SHA1`) and `CRC32` (CRC-32C), returning lowercase hex as Redshift does
 
 ### Changed
 

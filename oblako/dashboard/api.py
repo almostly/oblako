@@ -38,7 +38,7 @@ async def lifespan(app: FastAPI):
 # The Vite and React dev servers call the API from these origins.
 DEV_ORIGINS = frozenset({"http://localhost:3000", "http://localhost:5173"})
 
-app = FastAPI(title="oblako", version="0.7.9", lifespan=lifespan)
+app = FastAPI(title="oblako", version="0.8.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
