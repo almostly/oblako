@@ -64,6 +64,7 @@ download the
 quickstart
 architecture
 services
+fidelity
 security
 irsa
 eks-nodes
