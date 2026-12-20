@@ -322,19 +322,21 @@ other roles, and PUBLIC's), combined with AND, or OR when the table says so; a
 user no policy reaches sees no rows, the table's owner included; INSERT and COPY
 aren't filtered. `GRANT IGNORE RLS TO ROLE r` lets r's members read past it.
 `ATTACH` needs the table to have the policy's `WITH` columns, `DROP` is refused
-while the policy is attached unless `CASCADE`, dropping a table drops its
-attachments, and only a superuser or a `sys:secadmin` member manages policies.
-These rules come from Redshift's documentation, not yet from a run against
-Redshift Serverless.
+while the policy is attached unless `CASCADE`, dropping a column an attached
+policy reads is refused, dropping a table drops its attachments, and only a
+superuser or a `sys:secadmin` member manages policies. A policy without an alias
+is given `rls_table`; `svv_rls_relation` says `t` or `f`, and the conjunction
+`and` or `or`; a table's first plain `ON` turns RLS on for datashares too. The
+same tests passed against Redshift Serverless on 2026-12-20, where a superuser
+also reads past RLS.
 
 PostgreSQL's row-level security enforces it: each protected table gets one
 policy per command that the catalog regenerates on every change, so it holds for
-every client and takes effect at once. Where it differs, or may: a PostgreSQL
-superuser (the `oblako` user) reads past RLS; a policy's `polqual` is kept as
-written, not in Redshift's normalized form; RLS works on tables, not views; a
-predicate that reads a lookup table reads it with the querying user's privileges
-(`GRANT SELECT ... TO RLS POLICY` isn't supported); and dropping a column a policy
-reads isn't refused.
+every client and takes effect at once. Where it differs: a policy's
+`polqual` is kept as written, where Redshift stores it rewritten (`"rls_table"."g"
+= CAST('a' AS TEXT)`); RLS works on tables, not views; and a predicate that reads
+a lookup table reads it with the querying user's privileges (`GRANT SELECT ... TO
+RLS POLICY` isn't supported).
 
 What differs: naming a column the user wasn't granted fails with "column does
 not exist" here, where Redshift says "permission denied for relation"; and

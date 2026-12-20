@@ -9,7 +9,11 @@ rows, INSERT is never filtered, and IGNORE RLS reads past it. The two
 conjunction tests are the examples of Redshift's "Combining multiple policies
 per user" page.
 
-Override the port with OBLAKO_TEST_RS_PORT to run against an isolated stack.
+Override the port with OBLAKO_TEST_RS_PORT to run against an isolated stack. To
+run them against Redshift itself, set OBLAKO_TEST_RS_HOST, _USER, _PASSWORD and
+_DATABASE to a superuser's connection (TLS is required then); they passed against
+Redshift Serverless on 2026-12-20, but for polqual, which Redshift stores
+rewritten.
 """
 
 import json
@@ -21,8 +25,15 @@ psycopg = pytest.importorskip("psycopg")
 
 RS_PORT = int(os.environ.get("OBLAKO_TEST_RS_PORT", "5439"))
 RS = dict(
-    host="localhost", port=RS_PORT, user="oblako", password="oblako", dbname="oblako"
+    host=os.environ.get("OBLAKO_TEST_RS_HOST", "localhost"),
+    port=RS_PORT,
+    user=os.environ.get("OBLAKO_TEST_RS_USER", "oblako"),
+    password=os.environ.get("OBLAKO_TEST_RS_PASSWORD", "oblako"),
+    dbname=os.environ.get("OBLAKO_TEST_RS_DATABASE", "oblako"),
 )
+if RS["host"] != "localhost":
+    RS["sslmode"] = "require"
+ADMIN, DB = RS["user"], RS["dbname"]
 PASSWORD = "Abcdef12"
 POLICIES = ("rls_sports", "rls_nba", "rls_concerts", "rls_mine")
 USERS = ("rls_alice", "rls_bob", "rls_admin", "rls_owner")
@@ -37,7 +48,7 @@ ROWS = [
 
 def _engine_up() -> bool:
     try:
-        psycopg.connect(connect_timeout=3, **RS).close()
+        psycopg.connect(connect_timeout=20, **RS).close()
         return True
     except Exception:
         return False
@@ -52,7 +63,7 @@ def _drop(c) -> None:
         "DROP SCHEMA IF EXISTS rls CASCADE",
         *(f"DROP RLS POLICY IF EXISTS {p} CASCADE" for p in POLICIES),
         *(f"DROP USER IF EXISTS {u}" for u in USERS),
-        *(f"DROP ROLE IF EXISTS {r} FORCE" for r in ROLES),
+        *(f"DROP ROLE {r} FORCE" for r in ROLES),  # no IF EXISTS on Redshift
     ]:
         try:
             c.execute(stmt)
@@ -106,19 +117,19 @@ def test_policies_read_back_in_redshifts_format(conn):
     ).fetchall()
     assert [r[1] for r in rows] == ["rls_concerts", "rls_nba", "rls_sports"]
     db, _, alias, atts, qual, enabled, by = rows[1]
-    assert (db, alias, qual, enabled, by) == (
-        "oblako",
-        "c",
-        "c.catname = 'NBA'",
-        True,
-        "oblako",
-    )
+    assert (db, alias, enabled, by) == (DB, "c", True, ADMIN)
+    # as written here; Redshift rewrites it
+    assert qual in ("c.catname = 'NBA'", """"c"."catname" = CAST('NBA' AS TEXT)""")
     assert json.loads(atts) == [{"colname": "catname", "type": "character varying(10)"}]
-    assert rows[2][2] is None  # no alias given
+    assert rows[2][2] == "rls_table"  # no alias given: Redshift's
     with pytest.raises(psycopg.Error, match="already exists"):
         conn.execute("CREATE RLS POLICY rls_sports USING (true)")
-    with pytest.raises(psycopg.Error, match="must be boolean"):
-        conn.execute("CREATE RLS POLICY rls_mine WITH (catid int) USING (catid + 1)")
+    with pytest.raises(psycopg.Error, match="must be type boolean"):
+        conn.execute(
+            "CREATE RLS POLICY rls_mine WITH (catgroup varchar(10)) USING (catgroup)"
+        )
+    conn.execute("CREATE RLS POLICY rls_mine WITH (catid int) USING (catid + 1)")
+    conn.execute("DROP RLS POLICY rls_mine")  # an integer is cast to boolean
     with pytest.raises(psycopg.Error, match="catname"):  # a column outside WITH
         conn.execute(
             "CREATE RLS POLICY rls_mine WITH (catid int) USING (catname = 'x')"
@@ -221,7 +232,7 @@ def test_alter_policy_changes_what_attached_tables_show(conn):
 
 def test_attach_needs_the_policys_columns(conn):
     conn.execute("CREATE TABLE rls.other (id int)")
-    with pytest.raises(psycopg.Error, match='column "catgroup"'):
+    with pytest.raises(psycopg.Error, match='no column "catgroup" matching'):
         conn.execute("ATTACH RLS POLICY rls_sports ON rls.other TO PUBLIC")
     with pytest.raises(psycopg.Error, match="does not exist"):
         conn.execute("ATTACH RLS POLICY rls_none ON rls.category TO PUBLIC")
@@ -233,7 +244,7 @@ def test_attach_needs_the_policys_columns(conn):
 
 def test_drop_refuses_while_attached_unless_cascade(conn):
     conn.execute("ATTACH RLS POLICY rls_sports ON rls.category TO rls_bob")
-    with pytest.raises(psycopg.Error, match="attached"):
+    with pytest.raises(psycopg.Error, match="other objects depend on it"):
         conn.execute("DROP RLS POLICY rls_sports")
     conn.execute("DROP RLS POLICY rls_sports CASCADE")
     assert _attached(conn) == []
@@ -263,31 +274,31 @@ def test_attached_policies_and_relations_read_back(conn):
             "category",
             "table",
             "rls_sports",
-            "oblako",
+            ADMIN,
             "rls_analyst",
             "role",
             True,
             True,
-            "or ",
+            "or",
         ),
         (
             "rls",
             "category",
             "table",
             "rls_sports",
-            "oblako",
+            ADMIN,
             "rls_bob",
             "user",
             True,
             True,
-            "or ",
+            "or",
         ),
     ]
     assert conn.execute(
         "SELECT datname, relschema, relname, relkind, is_rls_on, is_rls_datashare_on, "
         "rls_conjunction_type, rls_datashare_conjunction_type FROM svv_rls_relation "
         "WHERE relschema = 'rls'"
-    ).fetchall() == [("oblako", "rls", "category", "table", True, True, "or ", "and")]
+    ).fetchall() == [(DB, "rls", "category", "table", "t", "t", "or", "or")]
     conn.execute("DROP TABLE rls.category")
     assert _attached(conn) == []
 
@@ -308,3 +319,31 @@ def test_only_superusers_and_secadmin_manage_policies(conn):
     assert _read("rls_owner") == [4]
     assert len(_read("rls_admin", "SELECT * FROM svv_rls_attached_policy")) == 1
     assert _read("rls_bob", "SELECT * FROM svv_rls_attached_policy") == []
+
+
+def test_a_column_an_attached_policy_reads_cannot_be_dropped(conn):
+    conn.execute("ALTER TABLE rls.category DROP COLUMN catname")  # no policy reads it
+    conn.execute("ATTACH RLS POLICY rls_sports ON rls.category TO PUBLIC")
+    with pytest.raises(psycopg.Error, match="rls policies depend on it"):
+        conn.execute("ALTER TABLE rls.category DROP COLUMN catgroup")
+    conn.execute("DETACH RLS POLICY rls_sports ON rls.category FROM PUBLIC")
+    conn.execute("ALTER TABLE rls.category DROP COLUMN catgroup")
+
+
+def _relation(c) -> list[tuple]:
+    return c.execute(
+        "SELECT is_rls_on, is_rls_datashare_on, rls_conjunction_type, "
+        "rls_datashare_conjunction_type FROM svv_rls_relation WHERE relschema = 'rls'"
+    ).fetchall()
+
+
+def test_the_first_on_sets_datashares_too_and_then_they_part(conn):
+    conn.execute("ALTER TABLE rls.category ROW LEVEL SECURITY ON CONJUNCTION TYPE OR")
+    assert _relation(conn) == [("t", "t", "or", "or")]
+    conn.execute(
+        "ALTER TABLE rls.category ROW LEVEL SECURITY ON CONJUNCTION TYPE AND FOR DATASHARES"
+    )
+    conn.execute("ALTER TABLE rls.category ROW LEVEL SECURITY OFF")
+    assert _relation(conn) == [("f", "t", "or", "and")]  # listed: on for datashares
+    conn.execute("ALTER TABLE rls.category ROW LEVEL SECURITY ON")  # keeps OR
+    assert _relation(conn) == [("t", "t", "or", "and")]

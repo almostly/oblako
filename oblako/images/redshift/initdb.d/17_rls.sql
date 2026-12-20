@@ -21,9 +21,12 @@
 -- regenerates from the catalog whenever a policy, an attachment or the table's
 -- RLS state changes. The table is FORCEd, so its owner is filtered too. A
 -- PostgreSQL superuser bypasses it, as PostgreSQL superusers always do.
--- Not here yet: RLS on views, policies reading lookup tables through GRANT SELECT
--- ... TO RLS POLICY (a predicate reads them with the querying user's privileges),
--- and refusing to drop a column a policy reads.
+-- Dropping a column an attached policy reads is refused, as on Redshift. Not
+-- here yet: RLS on views, and policies reading lookup tables through GRANT SELECT
+-- ... TO RLS POLICY (a predicate reads them with the querying user's privileges).
+-- Checked against Redshift Serverless on 2026-12-20; where it differs: polqual
+-- keeps the predicate as written, where Redshift stores it rewritten
+-- ("rls_table"."g" = CAST('a' AS TEXT)).
 --
 -- Idempotent; the entrypoint re-applies it to every database on start.
 
@@ -120,7 +123,7 @@ CREATE OR REPLACE FUNCTION pg_oblako.rls_predicate(policy text, rel oid)
                   p.predicate,
                   coalesce((SELECT string_agg(format('%I.%I AS %I', c.relname, n, n), ', ')
                               FROM unnest(p.att_names) AS n), ''),
-                  coalesce(p.alias, 'oblako_rls'))
+                  coalesce(p.alias, 'rls_table'))
       FROM pg_oblako.rls_policies p, pg_catalog.pg_class c
      WHERE p.name = policy AND c.oid = rel
 $$;
@@ -185,7 +188,7 @@ BEGIN
     EXECUTE format('ALTER TABLE %s FORCE ROW LEVEL SECURITY', rel::regclass);
 END $$;
 
--- the predicate must be a condition over the WITH columns: planned over typed
+-- the predicate must be a condition (or an integer) over the WITH columns: planned over typed
 -- NULLs in a throwaway view, as the caller
 CREATE OR REPLACE FUNCTION pg_oblako.rls_check(
     policy text, names text[], types text[], alias text, predicate text)
@@ -197,12 +200,13 @@ BEGIN
     SELECT string_agg(format('NULL::%s AS %I', t, n), ', ')
       INTO cols FROM unnest(names, types) AS u(n, t);
     EXECUTE format('CREATE TEMP VIEW oblako_rls_probe AS SELECT (%s) AS out FROM (SELECT %s) AS %I',
-                   predicate, coalesce(cols, ''), coalesce(alias, 'oblako_rls'));
+                   predicate, coalesce(cols, ''), coalesce(alias, 'rls_table'));
     SELECT format_type(a.atttypid, NULL) INTO result FROM pg_catalog.pg_attribute a
      WHERE a.attrelid = 'oblako_rls_probe'::regclass AND a.attname = 'out';
     DROP VIEW oblako_rls_probe;
-    IF result <> 'boolean' THEN
-        RAISE EXCEPTION 'RLS policy "%": the USING predicate must be boolean, not %', policy, result
+    -- Redshift casts an integer to boolean, as PostgreSQL does
+    IF result NOT IN ('boolean', 'integer') THEN
+        RAISE EXCEPTION 'argument of POLICY must be type boolean, not type %', result
             USING ERRCODE = 'datatype_mismatch';
     END IF;
 END $$;
@@ -216,8 +220,9 @@ BEGIN
         RAISE EXCEPTION 'RLS policy "%" already exists', policy USING ERRCODE = 'duplicate_object';
     END IF;
     PERFORM pg_oblako.rls_check(policy, names, types, alias, predicate);
+    -- without AS, Redshift names the alias rls_table
     INSERT INTO pg_oblako.rls_policies VALUES (
-        policy, alias, coalesce(names, '{}'),
+        policy, coalesce(alias, 'rls_table'), coalesce(names, '{}'),
         ARRAY(SELECT format_type(t::regtype, NULL) || coalesce(
                   substring(t FROM '\([0-9, ]+\)$'), '') FROM unnest(coalesce(types, '{}')) AS t),
         predicate, current_user, now()::timestamp);
@@ -256,9 +261,9 @@ BEGIN
     END IF;
     IF EXISTS (SELECT 1 FROM pg_oblako.rls_attachments a WHERE a.policy = rls_drop.policy) THEN
         IF NOT cascade THEN
-            RAISE EXCEPTION 'cannot drop RLS policy "%" because it is attached to relations', policy
+            RAISE EXCEPTION 'cannot drop rls policy % because other objects depend on it', policy
                 USING ERRCODE = 'dependent_objects_still_exist',
-                      HINT = 'Use DROP RLS POLICY ... CASCADE to detach it first.';
+                      HINT = 'Use DROP ... CASCADE to drop the dependent objects too.';
         END IF;
         FOR rel IN DELETE FROM pg_oblako.rls_attachments a WHERE a.policy = rls_drop.policy RETURNING relid LOOP
             PERFORM pg_oblako.rls_rebuild(rel);
@@ -293,8 +298,9 @@ BEGIN
         FOREACH col IN ARRAY p.att_names LOOP
             IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
                             WHERE attrelid = rel AND attname = col AND attnum > 0 AND NOT attisdropped) THEN
-                RAISE EXCEPTION 'column "%" of RLS policy "%" does not exist in relation "%"', col, policy, relation
-                    USING ERRCODE = 'undefined_column';
+                RAISE EXCEPTION 'relation "%" has no column "%" matching RLS policy "%"',
+                    (SELECT relname FROM pg_catalog.pg_class WHERE oid = rel), col, policy
+                    USING ERRCODE = 'undefined_object';
             END IF;
         END LOOP;
         FOR i IN 1 .. cardinality(grantees) LOOP
@@ -336,7 +342,9 @@ BEGIN
 END $$;
 
 -- ALTER TABLE t ROW LEVEL SECURITY { ON | OFF } [ CONJUNCTION TYPE { AND | OR } ]
--- [ FOR DATASHARES ]: FOR DATASHARES changes only the datashare setting
+-- [ FOR DATASHARES ]: FOR DATASHARES changes only the datashare setting. As
+-- Redshift does, a table's first plain ON (or OFF) gives the datashare setting
+-- the same state; after that the two are set apart.
 DROP FUNCTION IF EXISTS pg_oblako.rls_set(text, boolean, text, boolean);
 CREATE OR REPLACE FUNCTION pg_oblako.rls_set(
     relation text, turn_on boolean, conj text, for_datashares boolean)
@@ -346,6 +354,10 @@ DECLARE
 BEGIN
     PERFORM pg_oblako.rls_require_admin();
     rel := pg_oblako.rls_regclass(relation);
+    IF NOT for_datashares THEN
+        INSERT INTO pg_oblako.rls_relations VALUES (rel, turn_on, coalesce(conj, 'and'), turn_on, coalesce(conj, 'and'))
+            ON CONFLICT DO NOTHING;
+    END IF;
     INSERT INTO pg_oblako.rls_relations (relid) VALUES (rel) ON CONFLICT DO NOTHING;
     IF for_datashares THEN
         UPDATE pg_oblako.rls_relations
@@ -361,10 +373,24 @@ BEGIN
 END $$;
 
 -- a dropped table (or schema) takes its attachments and RLS state with it; as
--- the catalog's owner, since any user may drop its own table
+-- the catalog's owner, since any user may drop its own table. Dropping a column
+-- an attached policy reads is refused, as on Redshift.
 CREATE OR REPLACE FUNCTION pg_oblako.rls_forget_dropped()
     RETURNS event_trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+DECLARE
+    d record;
 BEGIN
+    FOR d IN SELECT o.objid, o.address_names FROM pg_event_trigger_dropped_objects() o
+              WHERE o.object_type = 'table column' AND o.original LOOP
+        IF EXISTS (SELECT 1 FROM pg_oblako.rls_attachments a
+                     JOIN pg_oblako.rls_policies p ON p.name = a.policy
+                    WHERE a.relid = d.objid AND d.address_names[3] = ANY (p.att_names)) THEN
+            RAISE EXCEPTION 'cannot drop table %.% column % because rls policies depend on it',
+                d.address_names[1], d.address_names[2], d.address_names[3]
+                USING ERRCODE = 'dependent_objects_still_exist',
+                      HINT = 'Use DROP or DETACH RLS POLICY to drop or detach dependent rls policies.';
+        END IF;
+    END LOOP;
     DELETE FROM pg_oblako.rls_attachments a
      WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class c WHERE c.oid = a.relid);
     DELETE FROM pg_oblako.rls_relations r
@@ -396,6 +422,11 @@ SELECT current_database()::text AS poldb,
 FROM pg_oblako.rls_policies p
 WHERE pg_oblako.rls_admin() OR p.modified_by = current_user;
 
+UPDATE pg_oblako.rls_policies SET alias = 'rls_table' WHERE alias IS NULL;
+
+-- the view's column types changed (character(3) to varchar(3), boolean to char(1))
+DROP VIEW IF EXISTS pg_catalog.svv_rls_attached_policy, pg_catalog.svv_rls_relation;
+
 CREATE OR REPLACE VIEW pg_catalog.svv_rls_attached_policy AS
 SELECT n.nspname::text AS relschema,
        c.relname::text AS relname,
@@ -406,7 +437,7 @@ SELECT n.nspname::text AS relschema,
        a.grantee_type AS granteekind,
        true AS is_pol_on,
        coalesce(r.rls_on, false) AS is_rls_on,
-       coalesce(r.conjunction, 'and')::character(3) AS rls_conjunction_type
+       coalesce(r.conjunction, 'and')::character varying(3) AS rls_conjunction_type
 FROM pg_oblako.rls_attachments a
 JOIN pg_catalog.pg_class c ON c.oid = a.relid
 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
@@ -418,10 +449,10 @@ SELECT current_database()::text AS datname,
        n.nspname::text AS relschema,
        c.relname::text AS relname,
        'table'::text AS relkind,
-       r.rls_on AS is_rls_on,
-       r.datashare_on AS is_rls_datashare_on,
-       r.conjunction::character(3) AS rls_conjunction_type,
-       r.datashare_conjunction::character(3) AS rls_datashare_conjunction_type
+       (CASE WHEN r.rls_on THEN 't' ELSE 'f' END)::character(1) AS is_rls_on,
+       (CASE WHEN r.datashare_on THEN 't' ELSE 'f' END)::character(1) AS is_rls_datashare_on,
+       r.conjunction::character varying(3) AS rls_conjunction_type,
+       r.datashare_conjunction::character varying(3) AS rls_datashare_conjunction_type
 FROM pg_oblako.rls_relations r
 JOIN pg_catalog.pg_class c ON c.oid = r.relid
 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
