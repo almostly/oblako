@@ -117,6 +117,8 @@ COPY proxy/iceberg_tables.py /usr/local/bin/iceberg_tables.py
 # Dynamic data masking: policy DDL rewriting (proxy), the catalog in
 # initdb.d/15_masking.sql.
 COPY proxy/masking.py /usr/local/bin/masking.py
+# Row-level security statements -> pg_oblako calls (initdb.d/17_rls.sql).
+COPY proxy/rls.py /usr/local/bin/rls.py
 # Quoted object names folded to lower case, as Redshift does; imported by the proxy.
 COPY proxy/identifiers.py /usr/local/bin/identifiers.py
 # GRANT/REVOKE of ALTER and DROP -> pg_oblako calls; imported by the proxy.

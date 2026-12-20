@@ -38,9 +38,10 @@ fi
 # proxy routes avg() to (initdb.d/11_integer_avg.sql), and the Iceberg table
 # functions (initdb.d/13_iceberg.sql), and Redshift's identity and privilege
 # views (initdb.d/14_redshift_identities.sql), and the masking policy catalog
-# (initdb.d/15_masking.sql), and the hash functions (initdb.d/16_hash_functions.sql).
+# (initdb.d/15_masking.sql), the hash functions (initdb.d/16_hash_functions.sql),
+# and the row-level security catalog (initdb.d/17_rls.sql).
 # initdb scripts run only on a fresh volume, and these must also reach databases
-# created before they existed. All six scripts are
+# created before they existed. All seven scripts are
 # idempotent.
 (
   until pg_isready -h 127.0.0.1 -p "$OBLAKO_PG_PORT" -q 2>/dev/null; do
@@ -71,6 +72,9 @@ fi
     psql -U "${POSTGRES_USER:-postgres}" -p "$OBLAKO_PG_PORT" -d "$db" -q \
       -f /docker-entrypoint-initdb.d/16_hash_functions.sql >/dev/null 2>&1 \
       || echo "oblako: could not install the hash functions in $db"
+    psql -U "${POSTGRES_USER:-postgres}" -p "$OBLAKO_PG_PORT" -d "$db" -q \
+      -f /docker-entrypoint-initdb.d/17_rls.sql >/dev/null 2>&1 \
+      || echo "oblako: could not install the row-level security catalog in $db"
   done
   exec python3 /usr/local/bin/redshift_proxy.py
 ) &

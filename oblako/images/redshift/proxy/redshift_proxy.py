@@ -102,6 +102,13 @@ try:
 except Exception:  # any import failure disables the feature
     masking = None
 
+# CREATE/ALTER/DROP/ATTACH/DETACH RLS POLICY and ALTER TABLE ... ROW LEVEL
+# SECURITY -> pg_oblako calls. Pure-stdlib; shares masking's parsing helpers.
+try:
+    import rls
+except Exception:  # any import failure disables the feature
+    rls = None
+
 # GRANT/REVOKE of ALTER and DROP -> pg_oblako.object_privilege. Pure-stdlib.
 try:
     import object_privileges
@@ -246,7 +253,8 @@ def _pg_group(m: re.Match) -> str:
 # PostgreSQL has no such permissions; the grant goes to pg_oblako.system_privilege
 # (initdb.d/14_redshift_identities.sql).
 _SYSTEM_PRIVILEGE_NAME = (
-    r"(?:access\s+system\s+table|(?:create|alter|drop)\s+user|create\s+role)"
+    r"(?:access\s+system\s+table|(?:create|alter|drop)\s+user|create\s+role"
+    r"|ignore\s+rls)"
 )
 _SYSTEM_PRIVILEGE = re.compile(
     rf"(?i)^(\s*)(grant|revoke)\s+({_SYSTEM_PRIVILEGE_NAME}"
@@ -592,7 +600,8 @@ def rewrite_sql(sql: str) -> str:
     ``UNLOAD`` to/from ``s3://`` are rewritten into oblako_* S3 bridge calls (see
     ``copy_unload``); external schemas, ``CREATE TABLE ... USING ICEBERG`` and
     ``SHOW TABLE`` become pg_oblako calls (see ``iceberg_tables``); dynamic data
-    masking statements become pg_oblako calls (see ``masking``). Everything else
+    masking statements become pg_oblako calls (see ``masking``), and so do RLS
+    statements (see ``rls``). Everything else
     is left untouched.
     """
     s = sql
@@ -604,6 +613,9 @@ def rewrite_sql(sql: str) -> str:
     # rewrites below leave alone (the policy is rewritten when it's used)
     if masking is not None and _MASKING_POLICY.search(s):
         s = "".join(masking.rewrite_masking(stmt) for stmt in _segments(s))
+    # RLS DDL likewise: a predicate becomes a string literal
+    if rls is not None and rls.MARKER.search(s):
+        s = "".join(rls.rewrite_rls(stmt) for stmt in _segments(s))
     # awsdatacatalog.<db>.<table> first: the rest then see a two-part name
     if iceberg_tables is not None and "awsdatacatalog" in s.lower():
         s, glue_databases = iceberg_tables.rewrite_awsdatacatalog(s)
