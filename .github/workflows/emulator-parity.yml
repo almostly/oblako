@@ -1,0 +1,62 @@
+name: emulator-parity
+
+# Nightly, and on demand: the same boto3 calls against oblako and AWS Emulator
+# (tests/emulator_parity), compared by error code and status, or by status and
+# response shape. It informs and never fails: the report is the run's summary and
+# an artifact. AWS Emulator is AWS's own, but no oracle (its fidelity is scored per
+# service, and it isn't for security testing), so a difference is a lead to check
+# against AWS's documentation, not a verdict.
+on:
+  # and on a pull request that changes the harness or this workflow
+  pull_request:
+    paths: ["tests/emulator_parity/**", ".github/workflows/emulator-parity.yml"]
+  schedule:
+    - cron: "30 4 * * *" # daily, 04:30 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  parity:
+    name: oblako vs AWS Emulator
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86  # v5.4.2
+        with:
+          enable-cache: true
+
+      # Its LTS package, the latest each night; the report names the version
+      - name: Start AWS Emulator
+        run: |
+          docker build -q -t aws-emulator tests/emulator_parity
+          docker run -d --name aws-emulator --memory=2g --memory-swap=2g \
+            -p 127.0.0.1:9297:9297 aws-emulator -p 9297 --auth off --telemetry off
+          for i in $(seq 60); do
+            curl -skf https://127.0.0.1:9297/__admin/health && break
+            sleep 1
+          done
+          echo "EMULATOR_VERSION=$(docker run --rm aws-emulator --version | sed -n 's/^Version: //p')" >> "$GITHUB_ENV"
+
+      - name: Start oblako's S3, DynamoDB and moto
+        run: >
+          uv run --python 3.12 --extra dev python -c "from oblako.services import Oblako as O; import sys;
+          o = O(); svcs = [o.s3, o.dynamodb, o.moto];
+          [s.start() for s in svcs];
+          r = {s.name: s.wait_ready(timeout=180) for s in svcs};
+          print('ready:', r); sys.exit(0 if all(r.values()) else 1)"
+
+      - name: Compare
+        run: |
+          uv run --python 3.12 --extra dev python tests/emulator_parity/parity.py --out parity-report
+          cat parity-report/report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        if: always()
+        with:
+          name: parity-report
+          path: parity-report/
