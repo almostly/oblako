@@ -267,8 +267,8 @@ Redshift's system-defined roles exist too, as roles: `sys:monitor`, `sys:operato
 `sys:dba`, `sys:superuser` and `sys:secadmin`, granted with `GRANT ROLE` like any
 other. A member of `sys:monitor` (and so of `sys:operator` and `sys:dba`) or of
 `sys:superuser` sees every row of the grant views; `sys:dba` and `sys:superuser`
-may drop schemas and tables they don't own; `sys:secadmin` manages masking
-policies and reads the masking views. What PostgreSQL can't pass on through a
+may drop schemas and tables they don't own; `sys:secadmin` manages masking and
+row-level security policies and reads their views. What PostgreSQL can't pass on through a
 role, such as creating users, still takes a superuser.
 
 What still differs from Redshift Serverless here: an ACL string spells an owner's
@@ -308,6 +308,33 @@ As on Redshift Serverless (checked 2026-10-07): a filter on a masked column
 superuser is masked like anyone else, by its own grants (it is not taken to hold
 every role); and a user granted only some columns of a masked table reads those,
 `*` included, while a column it wasn't granted is refused.
+
+**Row-level security.** `CREATE RLS POLICY p [WITH (column type, ...) [[AS]
+alias]] USING (predicate)`, `ALTER RLS POLICY p USING (...)`, `DROP RLS POLICY
+[IF EXISTS] p [CASCADE | RESTRICT]`, `ATTACH RLS POLICY p ON [TABLE] t, ... TO {
+user | ROLE r | PUBLIC }, ...`, `DETACH RLS POLICY ... FROM ...` and `ALTER TABLE
+t ROW LEVEL SECURITY { ON | OFF } [CONJUNCTION TYPE { AND | OR }] [FOR
+DATASHARES]` keep policies, attachments and each table's setting, read back from
+`svv_rls_policy`, `svv_rls_attached_policy` and `svv_rls_relation` with
+Redshift's columns. With RLS on, SELECT, UPDATE and DELETE see only the rows the
+policies reaching the user allow (its own, a role's it has, directly or through
+other roles, and PUBLIC's), combined with AND, or OR when the table says so; a
+user no policy reaches sees no rows, the table's owner included; INSERT and COPY
+aren't filtered. `GRANT IGNORE RLS TO ROLE r` lets r's members read past it.
+`ATTACH` needs the table to have the policy's `WITH` columns, `DROP` is refused
+while the policy is attached unless `CASCADE`, dropping a table drops its
+attachments, and only a superuser or a `sys:secadmin` member manages policies.
+These rules come from Redshift's documentation, not yet from a run against
+Redshift Serverless.
+
+PostgreSQL's row-level security enforces it: each protected table gets one
+policy per command that the catalog regenerates on every change, so it holds for
+every client and takes effect at once. Where it differs, or may: a PostgreSQL
+superuser (the `oblako` user) reads past RLS; a policy's `polqual` is kept as
+written, not in Redshift's normalized form; RLS works on tables, not views; a
+predicate that reads a lookup table reads it with the querying user's privileges
+(`GRANT SELECT ... TO RLS POLICY` isn't supported); and dropping a column a policy
+reads isn't refused.
 
 What differs: naming a column the user wasn't granted fails with "column does
 not exist" here, where Redshift says "permission denied for relation"; and
