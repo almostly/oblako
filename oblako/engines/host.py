@@ -32,6 +32,8 @@ ENGINES: dict[str, tuple[str, int]] = {
     "athena": ("athena", ports.ATHENA),
     "firehose": ("firehose", ports.FIREHOSE),
     "eventbridge": ("eventbridge", ports.EVENTBRIDGE),
+    # SQS with AWS's validation in front of moto; `oblako up moto` starts it
+    "sqs": ("sqs_front", ports.SQS),
     "appconfig": ("appconfig", ports.APPCONFIG),
     "sagemaker": ("sagemaker", ports.SAGEMAKER),
     "glue": ("glue_catalog", ports.GLUE_CATALOG),

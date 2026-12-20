@@ -40,8 +40,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import scenarios  # noqa: E402
 
 REGION = "us-east-1"
-# the ports an oblako profile points at: DynamoDB through its vector-search front
-OBLAKO = {"s3": 9000, "dynamodb": 8007, "sqs": 5500}
+# the ports an oblako profile points at: DynamoDB through its vector-search front,
+# SQS through its validating front
+OBLAKO = {"s3": 9000, "dynamodb": 8007, "sqs": 8025}
 EMULATOR = "https://127.0.0.1:9297"
 
 

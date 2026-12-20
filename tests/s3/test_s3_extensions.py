@@ -260,6 +260,35 @@ def test_bucket_policy_is_stored_and_returned(s3, bucket):
         s3.get_bucket_policy(Bucket=bucket)
 
 
+def test_public_access_block_is_stored_and_returned(s3, bucket):
+    with pytest.raises(
+        s3.exceptions.ClientError, match="NoSuchPublicAccessBlockConfiguration"
+    ):
+        s3.get_public_access_block(Bucket=bucket)
+    # a flag left out is stored as false
+    s3.put_public_access_block(
+        Bucket=bucket,
+        PublicAccessBlockConfiguration={"BlockPublicAcls": True},
+    )
+    assert s3.get_public_access_block(Bucket=bucket)[
+        "PublicAccessBlockConfiguration"
+    ] == {
+        "BlockPublicAcls": True,
+        "IgnorePublicAcls": False,
+        "BlockPublicPolicy": False,
+        "RestrictPublicBuckets": False,
+    }
+    s3.delete_public_access_block(Bucket=bucket)
+    with pytest.raises(
+        s3.exceptions.ClientError, match="NoSuchPublicAccessBlockConfiguration"
+    ):
+        s3.get_public_access_block(Bucket=bucket)
+    with pytest.raises(s3.exceptions.ClientError) as err:
+        s3.get_public_access_block(Bucket=f"gone-{uuid.uuid4().hex[:8]}")
+    assert err.value.response["Error"]["Code"] == "NoSuchBucket"
+    assert err.value.response["Error"]["BucketName"].startswith("gone-")
+
+
 def test_notifications_to_sqs_honor_filters(s3, bucket):
     sqs = boto3.client("sqs", endpoint_url=MOTO, **CREDS)
     queue = sqs.create_queue(QueueName=f"{bucket}-events")["QueueUrl"]

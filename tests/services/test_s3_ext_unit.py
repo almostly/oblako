@@ -77,7 +77,10 @@ def test_front_routes_only_tagging_inventory_and_tagged_writes():
     assert "server @HOST@:9001" in conf
     assert "server @HOST@:8020" in conf
     # query parameter *names*, so prefix=tagging stays on S3Proxy
-    assert '"~(^|&)(tagging|inventory|policy|policyStatus|notification)(=|&|$)"' in conf
+    assert (
+        '"~(^|&)(tagging|inventory|policy|policyStatus|publicAccessBlock|notification)'
+        '(=|&|$)"' in conf
+    )
     # everything else goes straight to S3Proxy
     assert '"0:0:0::" s3proxy;' in conf
     # CreateBucket (PUT on a bucket, no key or query) goes to the engine
@@ -182,7 +185,36 @@ def test_front_logs_writes_and_strips_the_session_token():
     assert '"status":"$status"' in conf and '"etag":"$upstream_http_etag"' in conf
     assert 'proxy_set_header X-Amz-Security-Token "";' in conf
     assert 'proxy_set_header X-Amz-Optional-Object-Attributes "";' in conf
-    assert "policy|policyStatus|notification" in conf
+    assert "policy|policyStatus|publicAccessBlock|notification" in conf
+
+
+def test_front_says_objects_are_encrypted_and_ranges_served():
+    """S3 encrypts every object and says so on object writes and reads, not elsewhere."""
+    import re
+
+    conf = _nginx_conf(9001, 8020)
+    assert "add_header x-amz-server-side-encryption $object_sse;" in conf
+    assert "add_header Accept-Ranges $object_ranges;" in conf
+    pattern = re.search(
+        r'map "\$request_method:\$s3_path" \$object_io \{\s+"~(\S+)" 1;', conf
+    )
+    object_io = re.compile(pattern.group(1).replace("\\\\", "\\"))
+    for request in (
+        "PUT:/b/k",
+        "GET:/b/dir/k.txt",
+        "HEAD:/b/k?versionId=3",
+        "POST:/b/k?uploads",
+        "PUT:/b/k?partNumber=1&uploadId=u",
+        "PUT:/b/k?x-id=PutObject",
+    ):
+        assert object_io.match(request), request
+    for request in (
+        "GET:/b",
+        "GET:/b/?list-type=2",
+        "GET:/b/k?tagging",
+        "PUT:/b/k?acl",
+    ):
+        assert not object_io.match(request), request
 
 
 def test_follow_log_fires_completed_writes_in_order(tmp_path, monkeypatch):

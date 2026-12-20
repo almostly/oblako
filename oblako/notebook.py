@@ -51,7 +51,7 @@ ENDPOINTS = {
     "AWS_ENDPOINT_URL_IAM": _local(ports.MOTO),
     "AWS_ENDPOINT_URL_API_GATEWAY": _local(ports.MOTO),
     "AWS_ENDPOINT_URL_SNS": _local(ports.MOTO),
-    "AWS_ENDPOINT_URL_SQS": _local(ports.MOTO),
+    "AWS_ENDPOINT_URL_SQS": _local(ports.SQS),
     "AWS_ENDPOINT_URL_STS": _local(ports.MOTO),
     "AWS_ENDPOINT_URL_SECRETS_MANAGER": _local(ports.MOTO),
     "AWS_ENDPOINT_URL_SSM": _local(ports.MOTO),

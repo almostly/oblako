@@ -9,6 +9,8 @@ except the ones this engine answers:
 - ``?inventory`` on a bucket: Put/Get/List/DeleteBucketInventoryConfiguration
 - ``?policy`` / ``?policyStatus`` on a bucket: the bucket policy, stored and
   returned (not enforced; S3Proxy has no IAM)
+- ``?publicAccessBlock`` on a bucket: Get/Put/DeletePublicAccessBlock, stored and
+  returned (not enforced: nothing on a local endpoint is public)
 - ``?notification`` on a bucket: event notifications to Lambda / SQS / SNS /
   EventBridge, fired for the writes nginx logs (see ``notifications``)
 - CreateBucket: in us-east-1 S3 answers 200 for a bucket you already own (a
@@ -92,6 +94,8 @@ class Store:
                     bucket TEXT, id TEXT, config TEXT, PRIMARY KEY (bucket, id));
                 CREATE TABLE IF NOT EXISTS bucket_policy (
                     bucket TEXT PRIMARY KEY, policy TEXT);
+                CREATE TABLE IF NOT EXISTS public_access_block (
+                    bucket TEXT PRIMARY KEY, config TEXT);
                 CREATE TABLE IF NOT EXISTS notification (
                     bucket TEXT PRIMARY KEY, config TEXT);
                 """
@@ -195,6 +199,23 @@ class Store:
                 "INSERT OR REPLACE INTO bucket_policy VALUES (?, ?)", (bucket, policy)
             )
 
+    def public_access_block(self, bucket: str) -> dict | None:
+        """Return a bucket's public access block settings, or None."""
+        rows = self._q(
+            "SELECT config FROM public_access_block WHERE bucket = ?", (bucket,)
+        )
+        return json.loads(rows[0][0]) if rows else None
+
+    def set_public_access_block(self, bucket: str, config: dict | None) -> None:
+        """Replace (or with None, remove) a bucket's public access block."""
+        if config is None:
+            self._q("DELETE FROM public_access_block WHERE bucket = ?", (bucket,))
+        else:
+            self._q(
+                "INSERT OR REPLACE INTO public_access_block VALUES (?, ?)",
+                (bucket, json.dumps(config)),
+            )
+
     def notification(self, bucket: str) -> str | None:
         """Return a bucket's notification configuration XML, or None."""
         rows = self._q("SELECT config FROM notification WHERE bucket = ?", (bucket,))
@@ -227,11 +248,20 @@ def _strip_ns(elem: ET.Element) -> ET.Element:
 
 
 def _error(status: int, code: str, message: str, resource: str = "") -> Response:
-    """Return an S3 XML error response."""
+    """Return an S3 XML error response.
+
+    A bucket's errors name it in ``BucketName``, as S3 does; any other resource (an
+    object's path) goes in ``Resource``. Each carries a request id and host id.
+    """
+    where = ""
+    if resource:
+        tag = "Resource" if "/" in resource else "BucketName"
+        where = f"<{tag}>{_esc(resource)}</{tag}>"
+    request_id = os.urandom(8).hex().upper()
     body = (
         '<?xml version="1.0" encoding="UTF-8"?>'
-        f"<Error><Code>{code}</Code><Message>{_esc(message)}</Message>"
-        f"<Resource>{_esc(resource)}</Resource></Error>"
+        f"<Error><Code>{code}</Code><Message>{_esc(message)}</Message>{where}"
+        f"<RequestId>{request_id}</RequestId><HostId>{request_id}</HostId></Error>"
     )
     return Response(body, status_code=status, media_type="application/xml")
 
@@ -285,6 +315,51 @@ def check_tags(tags: list[dict]) -> str | None:
         if len(tag["Value"]) > 256:
             return "The TagValue you have provided is invalid"
     return None
+
+
+PUBLIC_ACCESS_FLAGS = (
+    "BlockPublicAcls",
+    "IgnorePublicAcls",
+    "BlockPublicPolicy",
+    "RestrictPublicBuckets",
+)
+
+
+def parse_public_access_block(body: bytes) -> dict | Response:
+    """Parse a ``PublicAccessBlockConfiguration``; a flag left out is false.
+
+    Returns the four flags, or S3's error for an empty body or a document that
+    isn't one (an unknown element, a value other than true or false).
+    """
+    if not body.strip():
+        return _error(400, "MissingRequestBodyError", "Request Body is empty")
+    malformed = _error(
+        400,
+        "MalformedXML",
+        "The XML you provided was not well-formed or did not validate against our "
+        "published schema",
+    )
+    try:
+        root = _strip_ns(ET.fromstring(body))
+    except ET.ParseError:
+        return malformed
+    if root.tag != "PublicAccessBlockConfiguration":
+        return malformed
+    flags = dict.fromkeys(PUBLIC_ACCESS_FLAGS, False)
+    for child in root:
+        value = (child.text or "").strip().lower()
+        if child.tag not in flags or value not in ("true", "false"):
+            return malformed
+        flags[child.tag] = value == "true"
+    return flags
+
+
+def public_access_block_xml(flags: dict) -> str:
+    """Serialize public access block flags as S3's GetPublicAccessBlock answer."""
+    inner = "".join(
+        f"<{k}>{'true' if flags[k] else 'false'}</{k}>" for k in PUBLIC_ACCESS_FLAGS
+    )
+    return f'<PublicAccessBlockConfiguration xmlns="{NS}">{inner}</PublicAccessBlockConfiguration>'
 
 
 def tagging_xml(tags: list[dict]) -> str:
@@ -564,6 +639,33 @@ def create_app(store: Store | None = None) -> Starlette:
             return Response(status_code=204)
         return _error(405, "MethodNotAllowed", "The specified method is not allowed.")
 
+    async def public_access_block(request, client, bucket):
+        """Handle Get/Put/DeletePublicAccessBlock: stored, not enforced."""
+        if (await head(client, f"/{bucket}")).status_code != 200:
+            return _error(
+                404, "NoSuchBucket", "The specified bucket does not exist", bucket
+            )
+        if request.method == "GET":
+            flags = store.public_access_block(bucket)
+            if flags is None:
+                return _error(
+                    404,
+                    "NoSuchPublicAccessBlockConfiguration",
+                    "The public access block configuration was not found",
+                    bucket,
+                )
+            return _xml(public_access_block_xml(flags))
+        if request.method == "PUT":
+            flags = parse_public_access_block(await request.body())
+            if isinstance(flags, Response):
+                return flags
+            store.set_public_access_block(bucket, flags)
+            return Response(status_code=200)
+        if request.method == "DELETE":
+            store.set_public_access_block(bucket, None)
+            return Response(status_code=204)
+        return _error(405, "MethodNotAllowed", "The specified method is not allowed.")
+
     async def bucket_notification(request, client, bucket):
         """Handle Get/PutBucketNotificationConfiguration."""
         if (await head(client, f"/{bucket}")).status_code != 200:
@@ -675,6 +777,8 @@ def create_app(store: Store | None = None) -> Starlette:
                 return await bucket_inventory(request, client, bucket)
             if ("policy" in q or "policyStatus" in q) and not key:
                 return await bucket_policy(request, client, bucket, "policyStatus" in q)
+            if "publicAccessBlock" in q and not key:
+                return await public_access_block(request, client, bucket)
             if "notification" in q and not key:
                 return await bucket_notification(request, client, bucket)
             if key and (
