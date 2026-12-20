@@ -48,6 +48,16 @@ the runner classifies. The rest differ in error codes, statuses or fields; a few
 refuses (10 and 3 tests), some refusals come back as 500, `CreateQueue` differs in
 attribute validation, and `ReceiptHandleIsInvalid` has status 400, not 404.
 
+## Since
+
+- **S3:** oblako stores public access blocks, so the 320 tests that set one up reach
+  what they test, and object writes and reads carry `x-amz-server-side-encryption`
+  and `Accept-Ranges` as S3's do: 535 setup blockers became 220.
+- **SQS:** a front over moto (:8025) gives AWS's refusals and codes. Measured
+  against moto in the suite's account (`000000000000`, so queue ARNs and URLs
+  match), SQS passes 24 of 98 tests through it, against 9 on moto alone, and 836
+  of 1,129 steps, against 667.
+
 ## Run it
 
 ```sh

@@ -38,7 +38,8 @@ FRONT_DIR = Path.home() / ".oblako" / "s3-front"
 def _nginx_conf(backend_port: int, ext_port: int) -> str:
     """Route S3Proxy's gaps to the extensions engine, everything else to S3Proxy.
 
-    ``?tagging`` / ``?inventory`` / ``?policy`` / ``?notification`` match as a
+    ``?tagging`` / ``?inventory`` / ``?policy`` / ``?publicAccessBlock`` /
+    ``?notification`` match as a
     query parameter name (any value, incl. none), so a listing with
     ``prefix=tagging`` still goes to S3Proxy. Bodies stream in both directions
     (no buffering, no size limit). Completed writes are logged as JSON lines,
@@ -72,7 +73,7 @@ http {{
     upstream s3proxy {{ server {up}:{backend_port}; keepalive 32; }}
     upstream s3ext {{ server {up}:{ext_port}; keepalive 8; }}
     map $args $ext_query {{
-        "~(^|&)(tagging|inventory|policy|policyStatus|notification)(=|&|$)" 1;
+        "~(^|&)(tagging|inventory|policy|policyStatus|publicAccessBlock|notification)(=|&|$)" 1;
         default 0;
     }}
     # S3 Control (its tag API, at /v20180820/) is answered by the extensions engine
@@ -101,6 +102,26 @@ http {{
         "" $request_uri;
         default /$vhost_bucket$request_uri;
     }}
+    # S3 encrypts every object (SSE-S3 unless the request asks for KMS) and says so
+    # on each object write and read; S3Proxy says nothing. An object request: a key,
+    # and no subresource but an upload's (tagging, acl and the like answer without it)
+    map "$request_method:$s3_path" $object_io {{
+        "~^(GET|HEAD|PUT|POST):/[^/?]+/[^?]+(\\?(uploads|uploadId=[^&]*(&partNumber=[0-9]+)?|partNumber=[0-9]+(&uploadId=[^&]*)?|versionId=[^&]*|x-id=[A-Za-z]+(&.*)?)?)?$" 1;
+        default 0;
+    }}
+    map "$object_io:$request_method:$args" $object_read {{
+        "~^1:(GET|HEAD):" 1;
+        default 0;
+    }}
+    map "$object_io:$http_x_amz_server_side_encryption" $object_sse {{
+        "~^0:" "";
+        "1:" AES256;
+        "~^1:(?<sse>.+)$" $sse;
+    }}
+    map $object_read $object_ranges {{
+        1 bytes;
+        default "";
+    }}
     server {{
         listen 80;
         location / {{
@@ -113,6 +134,8 @@ http {{
             # newer AWS SDKs ask ListObjectsV2 for RestoreStatus with this;
             # S3Proxy 501s it (Trino, Spark/Glue S3A); unset, S3 omits the field
             proxy_set_header X-Amz-Optional-Object-Attributes "";
+            add_header x-amz-server-side-encryption $object_sse;
+            add_header Accept-Ranges $object_ranges;
             # $request_uri keeps the client's percent-encoding of the key
             proxy_pass http://$s3_upstream$s3_path;
         }}

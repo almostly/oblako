@@ -54,7 +54,10 @@ class MotoService(Service):
         self.host_port = host_port
 
     def start(self) -> None:
-        """Start moto, then the EventBridge proxy in front of it.
+        """Start moto, then the EventBridge and SQS fronts over it.
+
+        The SQS front gives AWS's refusals for the requests moto would take (see
+        ``oblako.engines.sqs_front``); the profile's SQS endpoint is the front.
 
         moto serves EventBridge's API and delivers PutEvents to SQS, SNS and
         Lambda, but it never fires scheduled rules or runs Redshift Data targets
@@ -66,6 +69,7 @@ class MotoService(Service):
         super().start()
         if self.host_port == ports.MOTO:
             host.start("eventbridge")
+            host.start("sqs")
 
     @property
     def endpoint_url(self) -> str:
