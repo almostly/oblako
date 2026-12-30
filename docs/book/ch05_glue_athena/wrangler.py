@@ -18,8 +18,7 @@ wr.s3.to_parquet(
 )
 
 df = wr.athena.read_sql_query(
-    "SELECT plan, count(*) AS n FROM signups"
-    " GROUP BY plan ORDER BY plan",
+    "SELECT plan, count(*) AS n FROM signups GROUP BY plan",
     database="web",
 )
-print(df)
+print(df.sort_values("plan", ignore_index=True))
