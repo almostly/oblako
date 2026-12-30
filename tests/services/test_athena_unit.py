@@ -245,3 +245,50 @@ def test_result_columns_carry_athenas_metadata():
     name = _column_info("name", "varchar(10)")
     assert name["Precision"] == 2147483647 and name["CaseSensitive"] is True
     assert _column_info("ok", "boolean")["Precision"] == 0
+
+
+def test_rest_json_routes_reach_the_same_operations(tmp_path):
+    # botocore 1.44 and later call Athena over REST-JSON: a method and path per
+    # operation instead of POST / with X-Amz-Target
+    client = TestClient(create_app(AthenaExecutor(WorkGroups(tmp_path / "wg.json"))))
+    assert client.post("/workgroups", json={"Name": "etl"}).status_code == 200
+    resp = client.get("/workgroups", params={"MaxResults": "10"})
+    assert [g["Name"] for g in resp.json()["WorkGroups"]] == ["etl", "primary"]
+    resp = client.patch("/workgroups/etl", json={"Description": "nightly"})
+    assert resp.status_code == 200
+    assert client.get("/workgroups/etl").json()["WorkGroup"]["Description"] == "nightly"
+    # an error keeps its type in X-Amzn-Errortype, which botocore reads
+    resp = client.get("/workgroups/ghost")
+    assert resp.status_code == 400
+    assert resp.headers["x-amzn-errortype"] == "InvalidRequestException"
+    resp = client.post(
+        "/query-executions", json={"QueryString": "SELECT 1", "WorkGroup": "etl"}
+    )
+    assert resp.status_code == 400 and "No output location" in resp.json()["message"]
+    resp = client.get("/query-executions/nope")
+    assert resp.headers["x-amzn-errortype"] == "InvalidRequestException"
+    assert client.delete("/workgroups/etl").status_code == 200
+    assert [g["Name"] for g in client.get("/workgroups").json()["WorkGroups"]] == [
+        "primary"
+    ]
+
+
+def test_a_data_manifest_lists_the_files_a_ctas_wrote(tmp_path):
+    # awswrangler 3.19 reads a CTAS's files with QueryResultType=DATA_MANIFEST
+    executor = AthenaExecutor(WorkGroups(tmp_path / "wg.json"))
+    executor._queries["q"] = {
+        "State": "SUCCEEDED",
+        "columns": ["rows"],
+        "types": ["bigint"],
+        "rows": [[2]],
+        "ManifestFiles": ["s3://r/tables/q/a.parquet", "s3://r/tables/q/b.parquet"],
+    }
+    manifest = executor.get_query_results("q", "DATA_MANIFEST")["ResultSet"]["Rows"]
+    assert [r["Data"][0]["VarCharValue"] for r in manifest] == [
+        "s3://r/tables/q/a.parquet",
+        "s3://r/tables/q/b.parquet",
+    ]
+    rows = executor.get_query_results("q")["ResultSet"]["Rows"]
+    assert [r["Data"][0]["VarCharValue"] for r in rows] == ["rows", "2"]
+    with pytest.raises(ValueError):
+        executor.get_query_results("q", "SOMETHING_ELSE")
