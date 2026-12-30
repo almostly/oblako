@@ -5,7 +5,7 @@ import json
 import pytest
 from starlette.testclient import TestClient
 
-from oblako.engines.athena.app import AthenaExecutor, create_app
+from oblako.engines.athena.app import AthenaExecutor, _column_info, create_app
 from oblako.engines.athena.ctas import rewrite, statement_type
 from oblako.engines.athena.workgroups import DEFAULT_OUTPUT, WorkGroupError, WorkGroups
 
@@ -189,3 +189,59 @@ def test_s3tables_qualified_names_are_rewritten():
         'JOIN iceberg."analytics.web".x ON true'
     )
     assert catalogs.rewrite("SELECT 1") == "SELECT 1"
+
+
+def _failed_query(monkeypatch, error: dict) -> dict:
+    """Run a query whose Trino call fails with ``error``; return its record."""
+    from oblako.services import trino
+
+    monkeypatch.setattr(trino.TrinoService, "__init__", lambda self: None)
+    monkeypatch.setattr(
+        trino.TrinoService, "query", lambda self, *a, **k: {"error": error}
+    )
+    executor = AthenaExecutor(WorkGroups())
+    executor._queries["q"] = {
+        "Query": "SELECT 1",
+        "Catalog": "awsdatacatalog",
+        "Database": None,
+        "OutputDir": "s3://r",
+    }
+    executor._run("q")
+    return executor._queries["q"]
+
+
+def test_a_failure_leads_with_the_error_name_as_athena_does(monkeypatch):
+    # dlt and other PyAthena users match on SCHEMA_NOT_FOUND to create a database
+    record = _failed_query(
+        monkeypatch,
+        {
+            "errorName": "SCHEMA_NOT_FOUND",
+            "message": "line 1:15: Schema 'sales' does not exist",
+        },
+    )
+    assert record["State"] == "FAILED"
+    assert record["StateChangeReason"] == (
+        "SCHEMA_NOT_FOUND: line 1:15: Schema 'sales' does not exist"
+    )
+    # a message without a name, such as Trino being down, is kept as it is
+    record = _failed_query(monkeypatch, {"message": "Trino is not running"})
+    assert record["StateChangeReason"] == "Trino is not running"
+
+
+def test_result_columns_carry_athenas_metadata():
+    # PyAthena reads Precision and Scale on every column
+    assert _column_info("n", "bigint") == {
+        "CatalogName": "hive",
+        "SchemaName": "",
+        "TableName": "",
+        "Name": "n",
+        "Label": "n",
+        "Type": "bigint",
+        "Precision": 19,
+        "Scale": 0,
+        "Nullable": "UNKNOWN",
+        "CaseSensitive": False,
+    }
+    name = _column_info("name", "varchar(10)")
+    assert name["Precision"] == 2147483647 and name["CaseSensitive"] is True
+    assert _column_info("ok", "boolean")["Precision"] == 0
