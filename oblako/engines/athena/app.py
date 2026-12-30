@@ -179,7 +179,9 @@ class AthenaExecutor:
             )
         location = f"{record['OutputDir']}/{record['QueryExecutionId']}-manifest.csv"
         bucket, key = _split_uri(location)
-        body = "".join(f"{row[0]}\n" for row in sorted(files["rows"]))
+        paths = sorted(row[0] for row in files["rows"])
+        record["ManifestFiles"] = paths
+        body = "".join(f"{path}\n" for path in paths)
         _s3_client().put_object(Bucket=bucket, Key=key, Body=body.encode())
         return location
 
@@ -233,8 +235,15 @@ class AthenaExecutor:
                 }
             }
 
-    def get_query_results(self, query_id: str) -> dict:
-        """Return the Athena ResultSet (header row first), or raise if not ready."""
+    def get_query_results(self, query_id: str, result_type: str = "DATA_ROWS") -> dict:
+        """Return the Athena ResultSet (header row first), or raise if not ready.
+
+        ``DATA_MANIFEST`` returns instead the files a CTAS wrote, one per row with no
+        header, as Athena does (awswrangler 3.19 reads them this way); a query that
+        wrote none has no rows.
+        """
+        if result_type not in ("DATA_ROWS", "DATA_MANIFEST"):
+            raise ValueError(f"QueryResultType {result_type!r} is not supported")
         with self._lock:
             record = self._queries.get(query_id)
             if record is None:
@@ -248,6 +257,16 @@ class AthenaExecutor:
                 record["types"],
                 record["rows"],
             )
+            manifest = list(record.get("ManifestFiles") or [])
+        if result_type == "DATA_MANIFEST":
+            return {
+                "ResultSet": {
+                    "Rows": [{"Data": [{"VarCharValue": p}]} for p in manifest],
+                    "ResultSetMetadata": {
+                        "ColumnInfo": [_column_info("manifest", "varchar")]
+                    },
+                }
+            }
         header = {"Data": [{"VarCharValue": c} for c in columns]}
         data_rows = [
             {"Data": [{} if v is None else {"VarCharValue": _text(v)} for v in row]}
@@ -358,13 +377,20 @@ class AthenaApp:
         self.executor = executor
 
     async def handle(self, request: Request) -> Response:
-        """Dispatch one Athena request by its X-Amz-Target operation."""
+        """Dispatch one JSON 1.1 request by its X-Amz-Target operation."""
         op = request.headers.get("x-amz-target", "").split(".")[-1]
+        return await self.dispatch(op, request, {})
+
+    async def dispatch(self, op: str, request: Request, members: dict) -> Response:
+        """Run ``op`` on the request's JSON body plus ``members`` from its path."""
         body = await request.body()
         try:
             req = json.loads(body) if body else {}
         except json.JSONDecodeError:
             return _error("SerializationException", "invalid JSON body")
+        if not isinstance(req, dict):
+            return _error("SerializationException", "the body is not a JSON object")
+        req.update(members)
         handler = getattr(self, f"op_{op}", None)
         if handler is None:
             return _error("InvalidRequestException", f"unknown op {op!r}")
@@ -394,7 +420,11 @@ class AthenaApp:
 
     def op_GetQueryResults(self, req: dict) -> Response:
         """Return a completed query's ResultSet."""
-        return _json_response(self.executor.get_query_results(req["QueryExecutionId"]))
+        return _json_response(
+            self.executor.get_query_results(
+                req["QueryExecutionId"], req.get("QueryResultType") or "DATA_ROWS"
+            )
+        )
 
     def op_StopQueryExecution(self, req: dict) -> Response:
         """Cancel a running query."""
@@ -434,10 +464,50 @@ def _text(value: object) -> str:
     return str(value)
 
 
+# Athena's REST-JSON protocol, which botocore 1.44 and later speak in place of JSON
+# 1.1 (one POST / with X-Amz-Target): each operation has its own method and path,
+# its identifiers in the path, list options in the query string and the rest in a
+# JSON body. Both protocols reach the same op_* handlers.
+_REST_ROUTES = [
+    ("/query-executions", "POST", "StartQueryExecution"),
+    ("/query-executions/{QueryExecutionId}", "GET", "GetQueryExecution"),
+    ("/query-executions/{QueryExecutionId}/results", "GET", "GetQueryResults"),
+    ("/query-executions/{QueryExecutionId}/stop", "POST", "StopQueryExecution"),
+    ("/workgroups", "GET", "ListWorkGroups"),
+    ("/workgroups", "POST", "CreateWorkGroup"),
+    ("/workgroups/{WorkGroup}", "GET", "GetWorkGroup"),
+    ("/workgroups/{WorkGroup}", "PATCH", "UpdateWorkGroup"),
+    ("/workgroups/{WorkGroup}", "DELETE", "DeleteWorkGroup"),
+]
+# query-string parameters that are numbers in the API
+_INT_PARAMS = {"MaxResults"}
+
+
+def _rest_route(dispatcher: AthenaApp, path: str, method: str, op: str) -> Route:
+    """Return a route that runs ``op`` for a REST-JSON request on ``path``."""
+
+    async def endpoint(request: Request) -> Response:
+        """Gather the request's path, query and body into one operation input."""
+        return await dispatcher.dispatch(op, request, _rest_input(request))
+
+    return Route(path, endpoint, methods=[method], name=op)
+
+
+def _rest_input(request: Request) -> dict:
+    """Return a REST-JSON request's path and query-string members."""
+    req: dict = {}
+    for name, value in request.query_params.items():
+        req[name] = int(value) if name in _INT_PARAMS else value
+    req.update(request.path_params)
+    return req
+
+
 def create_app(executor: AthenaExecutor | None = None) -> Starlette:
-    """Create the Starlette app for the local Athena."""
+    """Create the Starlette app for the local Athena, on both protocols."""
     dispatcher = AthenaApp(executor or AthenaExecutor())
-    return Starlette(routes=[Route("/", dispatcher.handle, methods=["POST"])])
+    routes = [Route("/", dispatcher.handle, methods=["POST"])]
+    routes += [_rest_route(dispatcher, *route) for route in _REST_ROUTES]
+    return Starlette(routes=routes)
 
 
 app = create_app()
