@@ -9,6 +9,26 @@ Commits follow `Service(<+|~|->): description`, where `+` = **Added**, `~` =
 **Changed**, `-` = **Removed**. Running `cz bump` turns those commits into the
 versioned entries below.
 
+## v0.9.0 (2026-12-30)
+
+Redshift gets row-level security, and oblako is measured against AWS's own
+recorded tests: S3 and SQS refuse and answer more as AWS does, and Athena speaks
+the protocol current boto3 uses. See [Fidelity](https://oblako-sdk.almostly.ai/fidelity.html).
+
+### Added
+
+- **Redshift**: row-level security. `CREATE`, `ALTER`, `DROP`, `ATTACH` and `DETACH RLS POLICY` and `ALTER TABLE ... ROW LEVEL SECURITY { ON | OFF } [CONJUNCTION TYPE { AND | OR }]` keep policies, attachments and each table's setting, read back from `svv_rls_policy`, `svv_rls_attached_policy` and `svv_rls_relation`. PostgreSQL's own row-level security enforces them on SELECT, UPDATE and DELETE: a user no policy reaches sees no rows, and `GRANT IGNORE RLS TO ROLE r` lets r's members read past them. Dropping a table drops its attachments, as on Redshift
+- **SQS** (8025): a front before moto's queues that refuses what AWS refuses, with AWS's codes and messages: attribute values and names, redrive and redrive-allow policies, queue policies, tags, queue names, message attributes, FIFO group and deduplication IDs, message size and batches. FIFO sends get a `SequenceNumber`, and moto's errors carry `x-amzn-query-error`. Run `oblako configure` again so a profile's SQS endpoint moves to 8025
+- **S3**: public access blocks (`PutPublicAccessBlock`, `GetPublicAccessBlock`, `DeletePublicAccessBlock`), with AWS's errors for a missing configuration and a malformed document
+- **S3**: object responses carry `x-amz-server-side-encryption` (`AES256`, or the encryption the request asked for) and `Accept-Ranges: bytes`, as S3's do
+- **Athena**: the REST-JSON protocol that botocore 1.44 and later use, next to JSON 1.1: current boto3 got a 404 on every Athena call. `GetQueryResults` with `QueryResultType=DATA_MANIFEST` returns the files a CTAS wrote, which awswrangler 3.19 reads
+- **Docs**: [Fidelity](https://oblako-sdk.almostly.ai/fidelity.html), how oblako fares on the AWS Emulator evaluation suite's S3, DynamoDB and SQS wire tests, and a nightly CI comparison of the same calls against AWS Emulator
+
+### Changed
+
+- **Athena**: a failed query's `StateChangeReason` starts with the error name (`SCHEMA_NOT_FOUND: line 1:15: ...`), and result columns carry `Precision`, `Scale`, `Nullable` and `CaseSensitive`, as Athena's do. dlt and PyAthena depend on both
+- **S3**: errors name a bucket in `<BucketName>` and carry `<RequestId>` and `<HostId>`
+
 ## v0.8.0 (2026-12-11)
 
 IAM is enforced and EKS is real: an opt-in IAM gateway checks signatures and
