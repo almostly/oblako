@@ -132,7 +132,14 @@ class AthenaExecutor:
                     catalog = "iceberg"
             result = trino.query(sql, catalog=catalog, schema=schema, session=session)
             if "error" in result:
-                message = (result["error"] or {}).get("message", "query failed")
+                error = result["error"] or {}
+                message = error.get("message", "query failed")
+                # Athena leads with Trino's error name (SCHEMA_NOT_FOUND: line 1:15:
+                # ...), and clients such as dlt and PyAthena's users match on it
+                if error.get("errorName") and not message.startswith(
+                    error["errorName"]
+                ):
+                    message = f"{error['errorName']}: {message}"
                 raise RuntimeError(message)
             if ctas is not None:
                 record["DataManifestLocation"] = self._write_manifest(
@@ -247,7 +254,7 @@ class AthenaExecutor:
             for row in rows
         ]
         column_info = [
-            {"Name": name, "Label": name, "Type": _athena_type(typ)}
+            _column_info(name, typ)
             for name, typ in zip(columns, types or [""] * len(columns))
         ]
         return {
@@ -274,6 +281,35 @@ def _ensure_bucket(uri: str) -> None:
         s3.head_bucket(Bucket=bucket)
     except s3.exceptions.ClientError:
         s3.create_bucket(Bucket=bucket)
+
+
+# the precision Athena reports per type; PyAthena reads Precision and Scale on every
+# column, so a ColumnInfo without them fails there (KeyError: 'Precision')
+_PRECISION = {
+    "integer": 10,
+    "bigint": 19,
+    "double": 17,
+    "float": 7,
+    "varchar": 2147483647,
+    "timestamp": 3,
+}
+
+
+def _column_info(name: str, trino_type: str) -> dict:
+    """Return a result column as Athena's ColumnInfo describes it."""
+    athena_type = _athena_type(trino_type)
+    return {
+        "CatalogName": "hive",
+        "SchemaName": "",
+        "TableName": "",
+        "Name": name,
+        "Label": name,
+        "Type": athena_type,
+        "Precision": _PRECISION.get(athena_type, 0),
+        "Scale": 0,
+        "Nullable": "UNKNOWN",
+        "CaseSensitive": athena_type == "varchar",
+    }
 
 
 def _athena_type(trino_type: str) -> str:
